@@ -19,6 +19,8 @@ enum jedec_cmds {
     ESPI_CMD_SE = 0xD8,
     ESPI_CMD_BE = 0xC7,
     ESPI_CMD_RDSR = 0x05,
+    ESPI_CMD_RDSR2 = 0x35,   // Status Register 2 / Configuration Register 1
+    ESPI_CMD_RDNVCR = 0xB5,  // Micron Non-Volatile Configuration Register
 
     ESPI_CMD_RDID_0 = 0x9E,
     ESPI_CMD_RDID_1 = 0x9F,
@@ -88,6 +90,10 @@ static int _espi_flash_cmd_rdsr(lldev_t dev, subdev_t subdev, unsigned cfg_base,
 #define JEDEC_MACRONIX          0xC2
 #define JEDEC_RENESAS           0x1F
 #define JEDEC_MICRON            0x20
+#define JEDEC_SPANSION          0x01
+#define JEDEC_ISSI              0x9D
+#define JEDEC_GIGADEVICE        0xC8
+#define JEDEC_WINBOND           0xEF
 
 #define MICRON_SERIAL_NOR       0xBA
 #define MICRON_SERIAL_NOR_18    0xBB
@@ -164,6 +170,63 @@ static int _espi_flash_id_to_str(uint32_t flash_id,
     return 0;
 }
 
+
+int espi_flash_get_qe_status(lldev_t dev, subdev_t subdev, unsigned cfg_base,
+                             uint32_t flash_id, espi_flash_qe_status_t *status)
+{
+    uint8_t manufacture_id = flash_id & 0xff;
+    uint8_t flash_type = ((flash_id >> 8) & 0xff);
+    uint32_t v;
+    int res;
+
+    if (status == NULL)
+        return -EINVAL;
+
+    memset(status, 0, sizeof(*status));
+
+    if (manufacture_id == JEDEC_MICRON &&
+        (flash_type == MICRON_SERIAL_NOR || flash_type == MICRON_SERIAL_NOR_18)) {
+        // MT25Q has no QE bit: quad output/IO commands are always available in
+        // extended SPI mode. Report NVCR for reference (bit 3 = 0 -> QPI mode).
+        res = _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDNVCR, 4, &v);
+        if (res)
+            return res;
+
+        status->state = ESPI_FLASH_QE_NOT_REQUIRED;
+        status->reg_name = "NVCR";
+        status->reg_cmd = ESPI_CMD_RDNVCR;
+        status->reg_bit = 3;
+        status->reg_value = v & 0xffff;
+        return 0;
+    }
+
+    if (manufacture_id == JEDEC_MACRONIX || manufacture_id == JEDEC_ISSI) {
+        // QE is bit 6 of the Status Register
+        status->reg_name = "SR1";
+        status->reg_cmd = ESPI_CMD_RDSR;
+        status->reg_bit = 6;
+    } else if (manufacture_id == JEDEC_WINBOND ||
+               manufacture_id == JEDEC_GIGADEVICE ||
+               manufacture_id == JEDEC_SPANSION ||
+               _espi_flash_is_renesas_at25(flash_id) ||
+               (manufacture_id == JEDEC_RENESAS && flash_type == ADESTO_SPI_QPI)) {
+        // QE is bit 1 of Status Register 2 (CR1 on Spansion), read by 0x35
+        status->reg_name = (manufacture_id == JEDEC_SPANSION) ? "CR1" : "SR2";
+        status->reg_cmd = ESPI_CMD_RDSR2;
+        status->reg_bit = 1;
+    } else {
+        return -ENOTSUP;
+    }
+
+    res = _espi_flash_read_reg(dev, subdev, cfg_base, status->reg_cmd, 4, &v);
+    if (res)
+        return res;
+
+    status->reg_value = v & 0xff;
+    status->state = ((status->reg_value >> status->reg_bit) & 1) ?
+                        ESPI_FLASH_QE_ENABLED : ESPI_FLASH_QE_DISABLED;
+    return 0;
+}
 
 int espi_flash_get_id(lldev_t dev, subdev_t subdev, unsigned cfg_base, uint32_t *flash_id, char* outid, size_t maxstr)
 {

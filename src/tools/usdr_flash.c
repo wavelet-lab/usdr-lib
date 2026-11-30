@@ -58,6 +58,7 @@ static bool flash_region_is_erased(const void* data, size_t size)
     X(OPT_VERBOSE, "verbose", 'v', no_argument, NULL, "Print detailed image information") \
     X(OPT_SKIP_CRC, "skip-crc", 'k', no_argument, NULL, "Skip full image CRC validation") \
     X(OPT_ERASE_MASTER, "erase-master", 'E', no_argument, NULL, "Erase the master image header") \
+    X(OPT_QUAD_STATUS, "quad-status", 'Q', no_argument, NULL, "Show the flash Quad Enable (QE) bit status") \
     X(OPT_READBACK_SIZE, "readback-size", 'S', required_argument, "BYTES", "Number of bytes to read back") \
     X(OPT_HELP, "help", 'h', no_argument, NULL, "Show this help and exit")
 
@@ -78,7 +79,36 @@ enum flash_action {
     ACTION_WRITE,
     ACTION_INFO,
     ACTION_ERASE_MASTER,
+    ACTION_QUAD_STATUS,
 };
+
+static int print_quad_status(lldev_t dev, unsigned qspi_base, uint32_t fid)
+{
+    espi_flash_qe_status_t qe;
+    int res = espi_flash_get_qe_status(dev, 0, qspi_base, fid, &qe);
+    if (res == -ENOTSUP) {
+        fprintf(stderr, "Quad Enable bit location is unknown for flash ID %08x!\n", fid);
+        return 5;
+    } else if (res) {
+        fprintf(stderr, "Failed to read flash configuration register! res=%d\n", res);
+        return 4;
+    }
+
+    switch (qe.state) {
+    case ESPI_FLASH_QE_NOT_REQUIRED:
+        printf("Quad Enable: NOT REQUIRED (quad I/O always available; %s[cmd 0x%02x]=0x%04x, QPI mode %s)\n",
+               qe.reg_name, qe.reg_cmd, qe.reg_value,
+               ((qe.reg_value >> qe.reg_bit) & 1) ? "off" : "on");
+        break;
+    case ESPI_FLASH_QE_ENABLED:
+    case ESPI_FLASH_QE_DISABLED:
+        printf("Quad Enable: %s (%s[cmd 0x%02x]=0x%02x, QE is bit %u)\n",
+               qe.state == ESPI_FLASH_QE_ENABLED ? "ENABLED" : "DISABLED",
+               qe.reg_name, qe.reg_cmd, qe.reg_value, qe.reg_bit);
+        break;
+    }
+    return 0;
+}
 
 int main(int argc, char** argv)
 {
@@ -162,6 +192,9 @@ int main(int argc, char** argv)
         case OPT_ERASE_MASTER:
             rdwr = ACTION_ERASE_MASTER;
             break;
+        case OPT_QUAD_STATUS:
+            rdwr = ACTION_QUAD_STATUS;
+            break;
         case OPT_HELP:
             cli_print_usage(stdout, argv[0], "[OPTIONS]",
                             flash_long_options, flash_options_help);
@@ -231,6 +264,9 @@ int main(int argc, char** argv)
     }
     if (!no_device) {
         fprintf(stderr, "Flash ID id %08x (%s)!\n", fid, fid_str);
+        if (rdwr == ACTION_QUAD_STATUS) {
+            return print_quad_status(dev, (unsigned)qspi_base, fid);
+        }
         res = espi_flash_get_capacity(fid, &flash_capacity);
         if (res || flash_capacity > (uint64_t)UINT32_MAX + 1) {
             fprintf(stderr, "Unsupported flash capacity code 0x%02x!\n",
