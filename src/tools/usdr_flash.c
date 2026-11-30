@@ -84,6 +84,15 @@ enum flash_action {
     ACTION_SET_QUAD,
 };
 
+static const char* spi_width_str(const xlnx_image_params_t* p)
+{
+    switch (xlnx_btstrm_spi_buswidth(p)) {
+    case 2: return "x2";
+    case 4: return "x4";
+    default: return "x1";
+    }
+}
+
 static int print_quad_status(lldev_t dev, unsigned qspi_base, uint32_t fid)
 {
     espi_flash_qe_status_t qe;
@@ -335,12 +344,17 @@ int main(int argc, char** argv)
     }
 
     if (!no_device) {
-        fprintf(stderr, "Actual firmware in use:      FirmwareID %08x (%lld)\n",
-                curfwid, (long long)get_xilinx_rev_h(curfwid));
-        fprintf(stderr, "Golden image: DEVID %08x FirmwareID %08x (%lld)\n",
-                image.devid, image.usr_access2, (long long)get_xilinx_rev_h(image.usr_access2));
-        fprintf(stderr, "Master image: DEVID %08x FirmwareID %08x (%lld)\n",
-                image_master.devid, image_master.usr_access2, (long long)get_xilinx_rev_h(image_master.usr_access2));
+        // The running bus width isn't readable; take it from the flash image it was loaded from
+        const char* cur_width = (mp && curfwid == image_master.usr_access2) ? spi_width_str(&image_master) :
+                                (curfwid == image.usr_access2) ? spi_width_str(&image) : "x?";
+        fprintf(stderr, "Actual firmware in use:      FirmwareID %08x SPI %s (%lld)\n",
+                curfwid, cur_width, (long long)get_xilinx_rev_h(curfwid));
+        fprintf(stderr, "Golden image: DEVID %08x FirmwareID %08x SPI %s (%lld)\n",
+                image.devid, image.usr_access2, spi_width_str(&image),
+                (long long)get_xilinx_rev_h(image.usr_access2));
+        fprintf(stderr, "Master image: DEVID %08x FirmwareID %08x SPI %s (%lld)\n",
+                image_master.devid, image_master.usr_access2, mp ? spi_width_str(&image_master) : "--",
+                (long long)get_xilinx_rev_h(image_master.usr_access2));
     }
 
     uint32_t off = (golden) ? 0 : master_offset;
@@ -429,11 +443,32 @@ int main(int argc, char** argv)
             }
         }
 
-        fprintf(stderr, "File image:   DEVID %08x FirmwareID %08x (%lld)\n",
-                file.devid, file.usr_access2, (long long)get_xilinx_rev_h(file.usr_access2));
+        unsigned file_buswidth = xlnx_btstrm_spi_buswidth(&file);
+        fprintf(stderr, "File image:   DEVID %08x FirmwareID %08x SPI %s (%lld)\n",
+                file.devid, file.usr_access2, spi_width_str(&file),
+                (long long)get_xilinx_rev_h(file.usr_access2));
 
         if (rdwr == ACTION_INFO) {
             return 0;
+        }
+
+        // An x4 image is loaded with quad output reads (0x6B); they fail unless QE is set
+        if (file_buswidth == 4) {
+            espi_flash_qe_status_t qe;
+            res = espi_flash_get_qe_status(dev, 0, qspi_base, fid, &qe);
+            if (res == -ENOTSUP) {
+                fprintf(stderr, "Image uses SPI x4, but the Quad Enable bit of flash %08x can't be checked!\n", fid);
+                return 6;
+            } else if (res) {
+                fprintf(stderr, "Failed to read flash Quad Enable status! res=%d\n", res);
+                return 4;
+            } else if (qe.state == ESPI_FLASH_QE_DISABLED) {
+                fprintf(stderr, "Image uses SPI x4, but the flash Quad Enable bit is not set "
+                                "(%s=0x%02x); the FPGA won't boot from it!\n"
+                                "Set it first with '--set-quad on'. Not writing.\n",
+                        qe.reg_name, qe.reg_value);
+                return 6;
+            }
         }
         if (golden) {
             fprintf(stderr, "DANGER: You're updating the golden image!\n");

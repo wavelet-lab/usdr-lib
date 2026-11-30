@@ -37,9 +37,25 @@ struct xlnx_image_params {
     uint32_t devid;
     uint32_t wbstar;
     uint32_t usr_access2;
+    uint32_t bspi;      // BSPI register: [9:8] SPI bus width code, [7:0] read opcode
+    bool bspi_found;
     bool iprog;
 };
 typedef struct xlnx_image_params xlnx_image_params_t;
+
+// SPI bus width (1, 2 or 4) the FPGA uses to load the image; x1 if BSPI is absent
+static inline
+unsigned xlnx_btstrm_spi_buswidth(const xlnx_image_params_t* p)
+{
+    if (!p->bspi_found)
+        return 1;
+
+    switch ((p->bspi >> 8) & 0x3) {
+    case 1: return 2;
+    case 2: return 4;
+    default: return 1;
+    }
+}
 
 enum xlnx_btstrm_parse_flags {
     XLNX_BSTRM_PARSE_F_CRC_CHECK = 1 << 0,
