@@ -59,6 +59,7 @@ static bool flash_region_is_erased(const void* data, size_t size)
     X(OPT_SKIP_CRC, "skip-crc", 'k', no_argument, NULL, "Skip full image CRC validation") \
     X(OPT_ERASE_MASTER, "erase-master", 'E', no_argument, NULL, "Erase the master image header") \
     X(OPT_QUAD_STATUS, "quad-status", 'Q', no_argument, NULL, "Show the flash Quad Enable (QE) bit status") \
+    X(OPT_SET_QUAD, "set-quad", 'q', required_argument, "on|off", "Set or clear the flash QE bit (non-volatile) and show the result") \
     X(OPT_READBACK_SIZE, "readback-size", 'S', required_argument, "BYTES", "Number of bytes to read back") \
     X(OPT_HELP, "help", 'h', no_argument, NULL, "Show this help and exit")
 
@@ -80,6 +81,7 @@ enum flash_action {
     ACTION_INFO,
     ACTION_ERASE_MASTER,
     ACTION_QUAD_STATUS,
+    ACTION_SET_QUAD,
 };
 
 static int print_quad_status(lldev_t dev, unsigned qspi_base, uint32_t fid)
@@ -126,6 +128,7 @@ int main(int argc, char** argv)
     bool crc_check = true;
     uint64_t master_offset = MASTER_IMAGE_OFF;
     uint64_t qspi_base = 10;
+    bool quad_enable = false;
     unsigned readback_size = 0;
 
     if (atexit(destroy_device) != 0) {
@@ -194,6 +197,17 @@ int main(int argc, char** argv)
             break;
         case OPT_QUAD_STATUS:
             rdwr = ACTION_QUAD_STATUS;
+            break;
+        case OPT_SET_QUAD:
+            if (strcmp(optarg, "on") == 0 || strcmp(optarg, "1") == 0) {
+                quad_enable = true;
+            } else if (strcmp(optarg, "off") == 0 || strcmp(optarg, "0") == 0) {
+                quad_enable = false;
+            } else {
+                fprintf(stderr, "Invalid set-quad value '%s' (expected on or off)\n", optarg);
+                return 1;
+            }
+            rdwr = ACTION_SET_QUAD;
             break;
         case OPT_HELP:
             cli_print_usage(stdout, argv[0], "[OPTIONS]",
@@ -264,7 +278,18 @@ int main(int argc, char** argv)
     }
     if (!no_device) {
         fprintf(stderr, "Flash ID id %08x (%s)!\n", fid, fid_str);
-        if (rdwr == ACTION_QUAD_STATUS) {
+        if (rdwr == ACTION_SET_QUAD) {
+            fprintf(stderr, "%s flash Quad Enable bit\n", quad_enable ? "Setting" : "Clearing");
+            res = espi_flash_set_qe(dev, 0, qspi_base, fid, quad_enable);
+            if (res == -ENOTSUP) {
+                fprintf(stderr, "Changing the Quad Enable bit is not supported for flash ID %08x!\n", fid);
+                return 5;
+            } else if (res) {
+                fprintf(stderr, "Failed to update the Quad Enable bit! res=%d\n", res);
+                return 4;
+            }
+        }
+        if (rdwr == ACTION_QUAD_STATUS || rdwr == ACTION_SET_QUAD) {
             return print_quad_status(dev, (unsigned)qspi_base, fid);
         }
         res = espi_flash_get_capacity(fid, &flash_capacity);

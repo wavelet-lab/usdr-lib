@@ -36,6 +36,12 @@ typedef struct espi_flash_qe_status espi_flash_qe_status_t;
 int espi_flash_get_qe_status(lldev_t dev, subdev_t subdev, unsigned cfg_base,
                              uint32_t flash_id, espi_flash_qe_status_t *status);
 
+// Set or clear the QE bit (non-volatile). Other status bits are preserved.
+// Returns 0 without writing if QE already matches, -ENOTSUP if the flash
+// doesn't use the SR1+SR2 two-byte WRSR layout, -EIO if readback mismatches.
+int espi_flash_set_qe(lldev_t dev, subdev_t subdev, unsigned cfg_base,
+                      uint32_t flash_id, bool enable);
+
 int espi_flash_read(lldev_t dev, subdev_t subdev, unsigned cfg_base, unsigned cfg_mmap_base,
                     uint32_t flash_off, uint32_t size, uint8_t* out);
 
