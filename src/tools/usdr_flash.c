@@ -54,7 +54,7 @@ static bool flash_region_is_erased(const void* data, size_t size)
     X(OPT_READ, "read", 'r', required_argument, "FILE", "Read flash contents into a file") \
     X(OPT_FORCE, "force", 'F', no_argument, NULL, "Write even if the same firmware is already present") \
     X(OPT_GOLDEN, "golden", 'G', no_argument, NULL, "Operate on the golden image partition") \
-    X(OPT_CORRUPT, "corrupt", 'C', no_argument, NULL, "Intentionally corrupt the image before writing") \
+    X(OPT_CORRUPT, "corrupt", 'C', no_argument, NULL, "Intentionally corrupt the image before writing (requires --force)") \
     X(OPT_VERBOSE, "verbose", 'v', no_argument, NULL, "Print detailed image information") \
     X(OPT_SKIP_CRC, "skip-crc", 'k', no_argument, NULL, "Skip full image CRC validation") \
     X(OPT_ERASE_MASTER, "erase-master", 'E', no_argument, NULL, "Erase the master image header") \
@@ -227,6 +227,11 @@ int main(int argc, char** argv)
                             flash_long_options, flash_options_help);
             return 1;
         }
+    }
+
+    if (corrupt && !force) {
+        fprintf(stderr, "--corrupt writes a deliberately broken image; it requires --force\n");
+        return 1;
     }
 
     const char* pnames[] = {
@@ -488,7 +493,7 @@ int main(int argc, char** argv)
             return 9;
         }
 
-        if (corrupt) {
+        if (corrupt && force) {
             memset(outa + 512*1024, -1, 512*1024);
             fprintf(stderr, "CORRUPTING IMAGE!!!\n\n");
         }
