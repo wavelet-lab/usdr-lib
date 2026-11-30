@@ -188,6 +188,9 @@ next:
                     stat->iprog = true;
             } else if (reg == XLNX_REG_AXSS) {
                 stat->usr_access2 = w;
+            } else if (reg == XLNX_REG_BSPI) {
+                stat->bspi = w;
+                stat->bspi_found = true;
             }
 
             if (count == 1 && ptype == 1 && reg != 1 && reg != XLNX_REG_CMD) {

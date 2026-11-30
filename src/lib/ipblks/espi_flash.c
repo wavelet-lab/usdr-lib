@@ -19,6 +19,9 @@ enum jedec_cmds {
     ESPI_CMD_SE = 0xD8,
     ESPI_CMD_BE = 0xC7,
     ESPI_CMD_RDSR = 0x05,
+    ESPI_CMD_WRSR = 0x01,
+    ESPI_CMD_RDSR2 = 0x35,   // Status Register 2 / Configuration Register 1
+    ESPI_CMD_RDNVCR = 0xB5,  // Micron Non-Volatile Configuration Register
 
     ESPI_CMD_RDID_0 = 0x9E,
     ESPI_CMD_RDID_1 = 0x9F,
@@ -88,6 +91,10 @@ static int _espi_flash_cmd_rdsr(lldev_t dev, subdev_t subdev, unsigned cfg_base,
 #define JEDEC_MACRONIX          0xC2
 #define JEDEC_RENESAS           0x1F
 #define JEDEC_MICRON            0x20
+#define JEDEC_SPANSION          0x01
+#define JEDEC_ISSI              0x9D
+#define JEDEC_GIGADEVICE        0xC8
+#define JEDEC_WINBOND           0xEF
 
 #define MICRON_SERIAL_NOR       0xBA
 #define MICRON_SERIAL_NOR_18    0xBB
@@ -164,6 +171,74 @@ static int _espi_flash_id_to_str(uint32_t flash_id,
     return 0;
 }
 
+
+// QE is bit 1 of Status Register 2 (CR1 on Spansion), read by 0x35 and
+// written together with SR1 by a two-byte WRSR (0x01)
+static bool _espi_flash_qe_in_sr2(uint32_t flash_id)
+{
+    uint8_t manufacture_id = flash_id & 0xff;
+    uint8_t flash_type = ((flash_id >> 8) & 0xff);
+
+    return manufacture_id == JEDEC_WINBOND ||
+           manufacture_id == JEDEC_GIGADEVICE ||
+           manufacture_id == JEDEC_SPANSION ||
+           _espi_flash_is_renesas_at25(flash_id) ||
+           (manufacture_id == JEDEC_RENESAS && flash_type == ADESTO_SPI_QPI);
+}
+
+#define SR2_QE_BIT 1
+
+int espi_flash_get_qe_status(lldev_t dev, subdev_t subdev, unsigned cfg_base,
+                             uint32_t flash_id, espi_flash_qe_status_t *status)
+{
+    uint8_t manufacture_id = flash_id & 0xff;
+    uint8_t flash_type = ((flash_id >> 8) & 0xff);
+    uint32_t v;
+    int res;
+
+    if (status == NULL)
+        return -EINVAL;
+
+    memset(status, 0, sizeof(*status));
+
+    if (manufacture_id == JEDEC_MICRON &&
+        (flash_type == MICRON_SERIAL_NOR || flash_type == MICRON_SERIAL_NOR_18)) {
+        // MT25Q has no QE bit: quad output/IO commands are always available in
+        // extended SPI mode. Report NVCR for reference (bit 3 = 0 -> QPI mode).
+        res = _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDNVCR, 4, &v);
+        if (res)
+            return res;
+
+        status->state = ESPI_FLASH_QE_NOT_REQUIRED;
+        status->reg_name = "NVCR";
+        status->reg_cmd = ESPI_CMD_RDNVCR;
+        status->reg_bit = 3;
+        status->reg_value = v & 0xffff;
+        return 0;
+    }
+
+    if (manufacture_id == JEDEC_MACRONIX || manufacture_id == JEDEC_ISSI) {
+        // QE is bit 6 of the Status Register
+        status->reg_name = "SR1";
+        status->reg_cmd = ESPI_CMD_RDSR;
+        status->reg_bit = 6;
+    } else if (_espi_flash_qe_in_sr2(flash_id)) {
+        status->reg_name = (manufacture_id == JEDEC_SPANSION) ? "CR1" : "SR2";
+        status->reg_cmd = ESPI_CMD_RDSR2;
+        status->reg_bit = SR2_QE_BIT;
+    } else {
+        return -ENOTSUP;
+    }
+
+    res = _espi_flash_read_reg(dev, subdev, cfg_base, status->reg_cmd, 4, &v);
+    if (res)
+        return res;
+
+    status->reg_value = v & 0xff;
+    status->state = ((status->reg_value >> status->reg_bit) & 1) ?
+                        ESPI_FLASH_QE_ENABLED : ESPI_FLASH_QE_DISABLED;
+    return 0;
+}
 
 int espi_flash_get_id(lldev_t dev, subdev_t subdev, unsigned cfg_base, uint32_t *flash_id, char* outid, size_t maxstr)
 {
@@ -422,4 +497,56 @@ int espi_flash_write(lldev_t dev, subdev_t subdev, unsigned cfg_base, unsigned c
 	}
 
 	return res;
+}
+
+
+int espi_flash_set_qe(lldev_t dev, subdev_t subdev, unsigned cfg_base,
+                      uint32_t flash_id, bool enable)
+{
+    uint32_t sr1, sr2, nsr1, nsr2;
+    int res;
+
+    // Only the two-byte WRSR (SR1, SR2) layout is supported: the eSPI core
+    // sends extra command bytes from FADDR in pairs (ecmdsz=1 -> 2 bytes),
+    // so a single-byte WRSR (Macronix/ISSI SR1 bit 6) can't be issued safely.
+    if (!_espi_flash_qe_in_sr2(flash_id))
+        return -ENOTSUP;
+
+    res = _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDSR, 4, &sr1);
+    res = (res) ? res : _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDSR2, 4, &sr2);
+    if (res)
+        return res;
+
+    sr1 &= 0xff;
+    sr2 &= 0xff;
+    if ((((sr2 >> SR2_QE_BIT) & 1) != 0) == enable)
+        return 0;
+
+    nsr2 = enable ? (sr2 | (1u << SR2_QE_BIT)) : (sr2 & ~(1u << SR2_QE_BIT));
+    USDR_LOG("FLSH", USDR_LOG_WARNING, "Writing status registers SR1=%02x SR2=%02x -> %02x\n",
+             sr1, sr2, nsr2);
+
+    // WREN makes the following WRSR non-volatile; SR1 is written back as-is
+    res = _espi_flash_cmd_wren(dev, subdev, cfg_base);
+    res = (res) ? res : _espi_flash_wait_done(dev, subdev, cfg_base);
+    res = (res) ? res : lowlevel_reg_wr32(dev, subdev, cfg_base + ESPI_FADDR, (sr1 << 8) | nsr2);
+    res = (res) ? res : lowlevel_reg_wr32(dev, subdev, cfg_base + ESPI_CMD,
+                                          MAKE_ESPI_CORE_CMD(ESPI_CMD_WRSR, 0, 0, 0, 1, 1));
+    res = (res) ? res : _espi_flash_wait_done(dev, subdev, cfg_base);
+    res = (res) ? res : _espi_flash_wait_ready(dev, subdev, cfg_base);
+    if (res)
+        return res;
+
+    res = _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDSR, 4, &nsr1);
+    res = (res) ? res : _espi_flash_read_reg(dev, subdev, cfg_base, ESPI_CMD_RDSR2, 4, &sr2);
+    if (res)
+        return res;
+
+    // Write may be silently ignored, e.g. when SR1 SRP0 is set and WP# is low
+    if ((sr2 & 0xff) != nsr2 || (nsr1 & 0xff) != sr1) {
+        USDR_LOG("FLSH", USDR_LOG_ERROR, "Status register write not applied: SR1=%02x SR2=%02x (expected %02x %02x)\n",
+                 nsr1 & 0xff, sr2 & 0xff, sr1, nsr2);
+        return -EIO;
+    }
+    return 0;
 }
