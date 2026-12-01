@@ -284,6 +284,7 @@ int usdr_tx_dccorr(usdr_dev_t *d, int16_t i, int16_t q);
 // Realign NCO-A / NCO-B to be phase cocherent
 int usdr_reset_txnco(struct usdr_dev *d);
 
+int usdr_update_clock(struct usdr_dev *d);
 int usdr_txupdate_cal(struct usdr_dev *d);
 int usdr_rxupdate_cal(struct usdr_dev *d);
 int usdr_update_cal(struct usdr_dev *d, bool rx);

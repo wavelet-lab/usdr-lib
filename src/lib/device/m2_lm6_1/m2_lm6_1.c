@@ -1332,6 +1332,7 @@ int usdr_device_m2_lm6_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : usdr_txupdate_cal(&d->d);
     }
 
+    res = res ? res : usdr_update_clock(&d->d);
     return res;
 }
 

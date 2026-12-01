@@ -515,6 +515,11 @@ int usdr_update_cal(struct usdr_dev *d, bool rx)
     return rx ? usdr_rxupdate_cal(d) : usdr_txupdate_cal(d);
 }
 
+int usdr_update_clock(struct usdr_dev *d)
+{
+    return si5332_set_port3_en(d->base.dev, 0, I2C_BUS_SI5332A, d->mexir_en, d->tx_run);
+}
+
 int usdr_rxupdate_cal(struct usdr_dev *d)
 {
     int32_t imbd_data[4];
