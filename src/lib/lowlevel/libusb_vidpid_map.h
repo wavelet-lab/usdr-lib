@@ -32,6 +32,7 @@ static const usb_pidvid_map_t s_known_devices[] = {
 /* XSDR new vidpid*/{ 0x1011, 0x3727,  "usb",      SDR_XSDR, M2_LM7_1_DEVICE_ID     },
 /* USDR new vidpid*/{ 0x1001, 0x3727,  "usb",      SDR_USDR, M2_LM6_1_DEVICE_ID     },
 /* SYNC new vidpid*/{ 0xE001, 0x3727,  "usb",      SDR_NONE, PE_SYNC_DEVICE_ID      },
+/* DSDR */          { 0x1021, 0x3727,  "usb",      SDR_NONE, M2_DSDR_DEVICE_ID      },
 };
 
 #define KNOWN_USB_DEVICES (sizeof(s_known_devices)/sizeof(s_known_devices[0]))
