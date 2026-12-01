@@ -649,6 +649,8 @@ int usdr_set_samplerate_ex(struct usdr_dev *d,
                 break;
             }
         }
+        if (ind >= SIZEOF_ARRAY(int_dec_x))
+            ind = SIZEOF_ARRAY(int_dec_x) - 1;
 
         rate *= int_dec_x[ind];
         nfo.out = rate << 1;
