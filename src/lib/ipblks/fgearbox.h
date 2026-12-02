@@ -29,6 +29,12 @@ enum fgearbox_firs {
     FGBOX_X128 = 128,
     FGBOX_X256 = 256,
 
+    // decimation only
+    FGBOX_X512 = 512,
+    FGBOX_X1024 = 1024,
+    FGBOX_X2048 = 2048,
+    FGBOX_X4096 = 4096,
+
 };
 
 typedef enum fgearbox_firs fgearbox_firs_t;
