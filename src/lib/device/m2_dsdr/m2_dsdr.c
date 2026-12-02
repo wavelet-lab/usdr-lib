@@ -2241,11 +2241,14 @@ int usdr_device_m2_dsdr_initialize(pdevice_t udev, unsigned pcount, const char**
             break;
     }
 
+    if (res)
+        return res;
+
     if (d->type == DSDR_M2_R0 || d->type == DSDR_M2_R1) {
         bool pg;
         for (unsigned j = 0; j < 20; j++) {
             usleep(10000);
-            res = res ? res : tps6381x_init(dev, d->subdev, I2C_TPS63811, true, true, 3450);
+            res = tps6381x_init(dev, d->subdev, I2C_TPS63811, true, true, 3450);
             if (res == 0)
                 break;
         }

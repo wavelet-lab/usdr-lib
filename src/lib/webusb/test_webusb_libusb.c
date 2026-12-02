@@ -97,6 +97,7 @@ int libusb_websdr_create(unsigned loglevel, struct libusb_websdr** out)
         0x0403601f,
         0x37271001,
         0x37271011,
+        0x37271021,
     };
 
     for (i = 0; i < SIZEOF_ARRAY(vidpids); i++) {
