@@ -1179,7 +1179,16 @@ int usdr_rfic_fe_set_freq(struct usdr_dev *d,
         // so we try to lock TX in standalone mode first and if fails try to initialize RX pll
         // and tune TX again
         if (istx && first_tx && d->rx_lo == 0) {
-            lms6002d_tune_pll(&d->lms, false, freq);
+            // Do not use the same freq since it may cause injection locking
+            double rx_freq = freq + 100e6;
+            if (rx_freq > 3800e6)
+                rx_freq = freq - 100e6;
+            res = lms6002d_tune_pll(&d->lms, false, rx_freq);
+            if (res) {
+                USDR_LOG("UDEV", USDR_LOG_ERROR, "%s: Unable to set RX while setting TX: %d\n",
+                         lowlevel_get_devname(d->base.dev), res);
+                return res;
+            }
         }
         // LDO may not be ready, check again
         usleep(5000);
