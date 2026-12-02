@@ -25,6 +25,7 @@ enum fgearbox_firs {
     FGBOX_X32 = 32,
     FGBOX_X48 = 48,
     FGBOX_X64 = 64,
+    FGBOX_X96 = 96,
     FGBOX_X128 = 128,
     FGBOX_X256 = 256,
 
