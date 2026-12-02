@@ -779,7 +779,7 @@ int dev_m2_d09_4_ad45_2_rate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t val
     lldev_t dev = d->base.dev;
     int res;
 
-    unsigned rx_decims[] = { 2, 3, 4, 5, 6, 8, 16, 32, 64, 128 };
+    unsigned rx_decims[] = { 2, 3, 4, 6, 8, 16, 32, 64, 128 }; // no /5: FGBOX_X5 has no FIR table
     unsigned i = 0;
     unsigned ii;
 
