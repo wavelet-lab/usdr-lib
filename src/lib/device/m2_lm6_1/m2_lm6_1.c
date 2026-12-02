@@ -1261,7 +1261,9 @@ int usdr_device_m2_lm6_1_create_stream(device_t* dev, const char* sid, const cha
         if (d->rx) {
             return -EBUSY;
         }
-        res = usdr_rfic_streaming_up(&d->d, RFIC_LMS6_RX);
+
+        res = res ? res : usdr_rfic_streaming_up(&d->d, RFIC_LMS6_RX);
+        res = res ? res : usdr_update_clock(&d->d);
         if (res) {
             return res;
         }
@@ -1306,7 +1308,9 @@ int usdr_device_m2_lm6_1_create_stream(device_t* dev, const char* sid, const cha
         if (d->tx) {
             return -EBUSY;
         }
-        res = usdr_rfic_streaming_up(&d->d, RFIC_LMS6_TX);
+
+        res = res ? res : usdr_rfic_streaming_up(&d->d, RFIC_LMS6_TX);
+        res = res ? res : usdr_update_clock(&d->d);
         if (res) {
             return res;
         }
@@ -1331,8 +1335,6 @@ int usdr_device_m2_lm6_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : usdr_tx_gen_set(&d->d, false, 0, 0, 0);
         res = res ? res : usdr_txupdate_cal(&d->d);
     }
-
-    res = res ? res : usdr_update_clock(&d->d);
     return res;
 }
 
