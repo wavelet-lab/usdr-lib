@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <ctype.h>
 
 #include "dm_stream.h"
 #include "../ipblks/streams/streams_api.h"
@@ -32,6 +33,22 @@ struct dev_params {
 };
 typedef struct dev_params dev_params_t;
 
+// Strip leading and trailing whitespace in place
+static char* _usdr_dmd_trim(char* s)
+{
+    char* e;
+
+    while (isspace((unsigned char)*s))
+        s++;
+
+    e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1]))
+        e--;
+    *e = 0;
+
+    return s;
+}
+
 static void _usdr_dmd_parse_params(const char* connection_string, struct dev_params *pd)
 {
     unsigned number = 0;
@@ -45,7 +62,7 @@ static void _usdr_dmd_parse_params(const char* connection_string, struct dev_par
         pd->lconnstr[0] = 0;
     }
 
-    for (str = pd->lconnstr; number < MAX_PARAMS; str = NULL, number++) {
+    for (str = pd->lconnstr; number < MAX_PARAMS; str = NULL) {
         char* token = strtok_r(str, ",", &saveptr);
         if (token == NULL)
             break;
@@ -55,17 +72,23 @@ static void _usdr_dmd_parse_params(const char* connection_string, struct dev_par
 
         if (par) {
             *par = 0;
-            val = par + 1;
+            val = _usdr_dmd_trim(par + 1);
 
             if (*val == 0)
                 val = NULL;
         }
+
+        // Tolerate "a=1, b=2": a key with surrounding spaces must still match
+        token = _usdr_dmd_trim(token);
+        if (*token == 0)
+            continue;
 
         pd->params[number] = token;
         pd->value[number] = val;
 
         USDR_LOG("DSTR", USDR_LOG_TRACE, " dev param list %d: `%s`=`%s`\n",
                  number, pd->params[number], pd->value[number]);
+        number++;
     }
 
     pd->num = number;
