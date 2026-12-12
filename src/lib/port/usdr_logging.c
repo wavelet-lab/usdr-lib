@@ -99,6 +99,42 @@ bool usdr_check_level(unsigned loglevel, const char* subsystem)
 
 #define MAX_LOG_LINE 8912
 
+// Room kept free at the end of the line buffer for the final '\n' and the
+// colour reset sequence, so that a truncated message is still terminated.
+#define LOG_TAIL_RESERVE (1 + 4)
+
+// Append formatted text at buf[*off]. Never writes at or beyond buf[cap] and
+// always leaves the buffer NUL terminated; text that doesn't fit is dropped.
+// Note that (v)snprintf returns the length the text WOULD have had, so the
+// result has to be clamped before it's used as an offset.
+static void log_vappend(char* buf, size_t cap, size_t* off, const char* fmt, va_list ap)
+    __attribute__ ((format (printf, 4, 0)));
+static void log_vappend(char* buf, size_t cap, size_t* off, const char* fmt, va_list ap)
+{
+    if (*off + 1 >= cap)
+        return;
+
+    size_t avail = cap - *off;
+    int sz = vsnprintf(buf + *off, avail, fmt, ap);
+    if (sz < 0) {
+        buf[*off] = 0;
+        return;
+    }
+
+    *off += ((size_t)sz < avail) ? (size_t)sz : avail - 1;
+}
+
+static void log_append(char* buf, size_t cap, size_t* off, const char* fmt, ...)
+    __attribute__ ((format (printf, 4, 5)));
+static void log_append(char* buf, size_t cap, size_t* off, const char* fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    log_vappend(buf, cap, off, fmt, ap);
+    va_end(ap);
+}
+
 void usdrlog_vout(unsigned loglevel,
                   const char* subsystem,
                   const char* function,
@@ -109,8 +145,8 @@ void usdrlog_vout(unsigned loglevel,
 {
     (void)file;
     char buf[MAX_LOG_LINE];
-    size_t stsz;
-    int sz;
+    const size_t msgcap = sizeof(buf) - LOG_TAIL_RESERVE;
+    size_t off;
 
     if (loglevel > USDR_LOG_TRACE)
         loglevel = USDR_LOG_TRACE;
@@ -123,49 +159,33 @@ void usdrlog_vout(unsigned loglevel,
     const struct tm* stm = usdr_localtime(tp.tv_sec);
     int nsec = (int)tp.tv_nsec;
 
-    stsz = strftime(buf, sizeof(buf), "%H:%M:%S.", stm);
-    sz = snprintf(buf + stsz - 1, sizeof(buf) - stsz, ".%06d %s",
-                  (int)(nsec/1000),
-                  s_term_name[loglevel] + ((s_colorize > 0) ? 0 : 7));
-    if (sz < 0) {
-        buf[MAX_LOG_LINE - 1] = 0;
-        goto out_truncated;
-    }
-    stsz += (size_t)sz;
+    off = strftime(buf, msgcap, "%H:%M:%S", stm);
+    buf[off] = 0;
+
+    log_append(buf, msgcap, &off, ".%06d %s",
+               (int)(nsec/1000),
+               s_term_name[loglevel] + (s_colorize ? 0 : 7));
 
     if (usdr_check_level(USDR_LOG_DEBUG, subsystem)) {
-        sz = snprintf(buf + stsz - 1, sizeof(buf) - stsz, " %s:%d [%4.4s] ",
-                      function, line,
-                      subsystem);
+        log_append(buf, msgcap, &off, " %s:%d [%4.4s] ",
+                   function, line,
+                   subsystem);
     } else {
-        sz = snprintf(buf + stsz - 1, sizeof(buf) - stsz, " [%4.4s] ",
-                      subsystem);
-    }
-    if (sz < 0) {
-        buf[MAX_LOG_LINE - 1] = 0;
-        goto out_truncated;
-    }
-    stsz += (size_t)sz;
-    sz = vsnprintf(buf + stsz - 1, sizeof(buf) - stsz, fmt, list);
-    if (sz < 0) {
-        buf[MAX_LOG_LINE - 1] = 0;
-        goto out_truncated;
-    }
-    stsz += (size_t)sz;
-    if (buf[stsz-2] != '\n') {
-        buf[stsz-1] = '\n';
-        buf[stsz] = 0;
-        stsz++;
+        log_append(buf, msgcap, &off, " [%4.4s] ",
+                   subsystem);
     }
 
+    log_vappend(buf, msgcap, &off, fmt, list);
+
+    // The tail is appended with the full buffer size: LOG_TAIL_RESERVE
+    // guarantees it fits even when the message above was truncated
+    if (off == 0 || buf[off - 1] != '\n') {
+        log_append(buf, sizeof(buf), &off, "\n");
+    }
     if (s_colorize) {
-        sz = snprintf(buf + stsz - 1, sizeof(buf) - stsz, "%s", s_term_name[LAST_TERM_NAME]);
-        if (sz < 0) {
-            buf[MAX_LOG_LINE - 1] = 0;
-        }
+        log_append(buf, sizeof(buf), &off, "%s", s_term_name[LAST_TERM_NAME]);
     }
 
-out_truncated:
     s_log_op(0, loglevel, buf);
 }
 
