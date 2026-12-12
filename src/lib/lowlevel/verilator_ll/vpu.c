@@ -16,7 +16,7 @@ int vpu_recv_pkt(struct vll_chan* pvpu, struct pheader* ph, uint32_t* data, unsi
     if (res != sizeof (*ph))
         return -EIO;
 
-    if (ph->size % 4)
+    if ((ph->size % 4) || (ph->size < sizeof(*ph)))
         return -EIO;
     if (ph->size - sizeof(*ph) > maxsz * 4)
         return -EIO;

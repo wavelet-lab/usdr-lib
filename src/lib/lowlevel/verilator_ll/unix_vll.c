@@ -15,25 +15,29 @@ int _vll_chan_create_int(struct vll_chan* vc, const char* dev, bool server)
     int s, err;
     s = socket(AF_UNIX, SOCK_STREAM, 0);
     if (s < 0)
-        return errno;
+        return -errno;
 
     struct sockaddr_un address;
     address.sun_family = AF_UNIX;
-    strncpy(address.sun_path, dev, sizeof(address.sun_path));
+    if (strlen(dev) >= sizeof(address.sun_path)) {
+        close(s);
+        return -ENAMETOOLONG;
+    }
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, dev);
 
     if (server) {
         err = bind(s, (struct sockaddr*)(&address), sizeof(address));
-        if (err)
-            return -errno;
-
-        err = listen(s, 2);
-        if (err)
-            return -errno;
+        if (!err)
+            err = listen(s, 2);
     } else {
-
         err = connect(s, (struct sockaddr*)(&address), sizeof(address));
-        if (err)
-            return -errno;
+    }
+    if (err) {
+        err = -errno;
+        close(s);
+        return err;
     }
 
     vc->fd = s;
@@ -59,11 +63,24 @@ int vll_chan_send_sync(struct vll_chan* vc, const uint8_t* data, unsigned size)
     return res;
 }
 
+// Blocks until max_size bytes have arrived. Returns max_size, 0 when the
+// peer has closed the connection, or -errno.
 int vll_chan_recv_sync(struct vll_chan* vc, uint8_t* data, unsigned max_size)
 {
-    int res;
-    res = recv(vc->fd, data, max_size, 0);
-    return res;
+    unsigned off = 0;
+
+    while (off < max_size) {
+        ssize_t res = recv(vc->fd, data + off, max_size - off, 0);
+        if (res == 0)
+            return 0;
+        if (res < 0) {
+            if (errno == EINTR)
+                continue;
+            return -errno;
+        }
+        off += (unsigned)res;
+    }
+    return (int)max_size;
 }
 
 int vll_chan_close(struct vll_chan* vc)
@@ -88,13 +105,20 @@ int _vll_mem_create_int(struct vll_mem* mm, const char* memfile, size_t maxsz, b
 
     if (crt) {
         res = ftruncate(fd, maxsz);
-        if (res)
-            return -errno;
+        if (res) {
+            res = -errno;
+            close(fd);
+            return res;
+        }
     }
 
-    addr = mmap(NULL, maxsz, PROT_NONE, MAP_SHARED, fd, 0);
-    if (addr == MAP_FAILED)
-        return -errno;
+    // No access until vll_mem_protect() opens a range: stray accesses fault
+    addr = mmap(NULL, maxsz, PROT_NONE, MAP_SHARED | MAP_NORESERVE, fd, 0);
+    if (addr == MAP_FAILED) {
+        res = -errno;
+        close(fd);
+        return res;
+    }
 
     mm->fd = fd;
     mm->addr = addr;
@@ -115,7 +139,7 @@ int vll_mem_open(struct vll_mem* mm, const char* mem, size_t maxsz)
 
 int vll_mem_protect(struct vll_mem* mm, uint32_t addr, uint32_t sz, int flags)
 {
-    int res = mprotect(mm->addr + addr, sz, flags);
+    int res = mprotect((uint8_t*)mm->addr + addr, sz, flags);
     if (res)
         return -errno;
     return 0;
