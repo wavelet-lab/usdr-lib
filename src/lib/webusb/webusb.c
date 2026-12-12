@@ -42,7 +42,9 @@ static
     // CMD,PATH,VALUE
     // CMD,PATH
     // dm_dev_entity_t entity;
-    if (strcasecmp(pptr[0], "SETU64") == 0 && j == 3) {
+    if (j == 0) {
+        // Empty command: there is nothing to compare, reply with -EINVAL
+    } else if (strcasecmp(pptr[0], "SETU64") == 0 && j == 3) {
         res = dev->dif_set_uint(dev, pptr[1], strtoull(pptr[2], NULL, 16));
     } else if (strcasecmp(pptr[0], "GETU64") == 0 && j == 2) {
         res = dev->dif_get_uint(dev, pptr[1], &oval);
