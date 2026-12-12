@@ -74,9 +74,11 @@ if(ENABLE_SOAPY)
     add_subdirectory(soapysdr)
 endif(ENABLE_SOAPY)
 
-if(ENABLE_VERILATOR)
+# The simulation server lives in the FPGA repository (tools/verilator); an
+# in-tree copy is optional.
+if(ENABLE_VERILATOR AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/verilator/CMakeLists.txt)
     add_subdirectory(verilator)
-endif(ENABLE_VERILATOR)
+endif()
 
 if(ENABLE_DMONITOR)
     add_subdirectory(dmonitor)

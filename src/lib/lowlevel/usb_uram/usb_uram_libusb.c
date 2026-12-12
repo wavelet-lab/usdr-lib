@@ -100,6 +100,7 @@ struct usb_dev
     uint32_t rbvalue[MAX_INTERRUPTS];
 
     bool stop;
+    unsigned timescale; // Multiplier of the bus timeouts: a simulated device is ~1000 times slower
     usdr_sem_t tr_regout_a;
     usdr_sem_t tr_rb_a;
     usdr_sem_t rb_valid[MAX_RB_THREADS];
@@ -442,7 +443,7 @@ int usb_uram_generic_get(lldev_t dev, int generic_op, const char** pout)
 
 static int usb_uram_wait_msi(usb_dev_t* dev, unsigned i, int timeout_ms)
 {
-    return usdr_sem_wait_ex(&dev->interrupts[i], timeout_ms * 1000 * 1000);
+    return usdr_sem_wait_ex(&dev->interrupts[i], (int64_t)timeout_ms * dev->timescale * 1000 * 1000);
 }
 
 static int usb_read_bus(lldev_t dev, unsigned interrupt_number, UNUSED unsigned reg, size_t meminsz, void* pin)
@@ -627,7 +628,7 @@ int usb_uram_recv_dma_wait(lldev_t dev, subdev_t subdev, stream_t channel, void*
     static uint64_t cnt = 0;
     struct buffers *rxb = &d->rx_strms[0];
 
-    res = buffers_ready_wait(rxb, timeout * 1000);
+    res = buffers_ready_wait(rxb, (int64_t)timeout * 1000 * d->timescale);
     if (res) {
         USDR_LOG("USBX", USDR_LOG_ERROR, "Buffer not read: %d (%s)\n", res, strerror(-res));
         return res;
@@ -703,7 +704,7 @@ int usb_uram_send_dma_get(lldev_t dev, subdev_t subdev, stream_t channel, void**
 
     static uint64_t cnt = 0;
     struct buffers *rxb = &d->tx_strms[0];
-    res = buffers_ready_wait(rxb, timeout * 1000);
+    res = buffers_ready_wait(rxb, (int64_t)timeout * 1000 * d->timescale);
     if (res)
         return res;
 
@@ -910,6 +911,17 @@ int usb_uram_plugin_create(unsigned pcount, const char** devparam,
     dev->ops = s_usb_uram_ops;
 
     dev->uram_generic.io_ops = s_io_ops;
+
+    // the waits for the low speed buses and the stream buffers assume real hardware;
+    // `timescale=<n>` stretches them for a device that runs in a simulator
+    dev->timescale = 1;
+    for (unsigned k = 0; k < pcount; k++) {
+        if (strcmp(devparam[k], "timescale") == 0 && devval[k]) {
+            unsigned ts = (unsigned)strtoul(devval[k], NULL, 0);
+            if (ts >= 1 && ts <= 1000000)
+                dev->timescale = ts;
+        }
+    }
 
     res = libusb_generic_plugin_create(pcount, devparam, devval, s_known_devices, KNOWN_USB_DEVICES,
                                        "usb", &dev->gdev);
