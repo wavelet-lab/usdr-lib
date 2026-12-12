@@ -348,32 +348,40 @@ int lms8001_core_enable(lms8001_state_t* state, bool enbuf, bool endiv, bool enc
 int lms8001_create(lldev_t dev, unsigned subdev, unsigned lsaddr, unsigned int stepping, lms8001_state_t *out)
 {
     int res;
+
+    if (stepping > LMS8_MPW2024)
+        return -EINVAL;
+
     memset(&out->pll, 0, sizeof(out->pll));
     memset(out->pll_profiles, 0, sizeof(out->pll_profiles));
+
+    out->stepping = stepping;
+
+    // These two are written below and also kept in the state, where
+    // lms8001_smart_tune() updates them: name them, do not pick them from
+    // the table by index
+    const uint32_t pll_vreg = MAKE_LMS8001_PLL_CONFIGURATION_PLL_VREG(1, 0, 1, 1, 205);
+    const uint32_t pll_cfg_xbuf = MAKE_LMS8001_PLL_CONFIGURATION_PLL_CFG_XBUF(1, 0, 1);
+    //MAKE_LMS8001_PLL_CONFIGURATION_PLL_CFG_XBUF(0, 0, 1),
 
     uint32_t lms_init[] = {
         MAKE_LMS8001_CHIPCONFIG_SPIConfig(1, 1, 1, 1, 1, 1, 1),
 
         MAKE_LMS8001_BIASLDOCONFIG_BiasConfig(1, 0, 9, 0, 0, 0, 0, 0),
-        MAKE_LMS8001_BIASLDOCONFIG_CLK_BUF_LDO_Config(0, 0, 1, out->stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_CLKBUF : LMS_LDO_1P25),
-        MAKE_LMS8001_BIASLDOCONFIG_PLL_DIV_LDO_Config(0, 0, 1, out->stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_DIV : LMS_LDO_1P25),
-        MAKE_LMS8001_BIASLDOCONFIG_PLL_CP_LDO_Config(0, 0, 1, out->stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_CP : LMS_LDO_1P25),
+        MAKE_LMS8001_BIASLDOCONFIG_CLK_BUF_LDO_Config(0, 0, 1, stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_CLKBUF : LMS_LDO_1P25),
+        MAKE_LMS8001_BIASLDOCONFIG_PLL_DIV_LDO_Config(0, 0, 1, stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_DIV : LMS_LDO_1P25),
+        MAKE_LMS8001_BIASLDOCONFIG_PLL_CP_LDO_Config(0, 0, 1, stepping == LMS8_MPW2024 ? LMS_LDO_VDD_PLL_CP : LMS_LDO_1P25),
 
-        MAKE_LMS8001_PLL_CONFIGURATION_PLL_VREG(1, 0, 1, 1, 205),
-        MAKE_LMS8001_PLL_CONFIGURATION_PLL_CFG_XBUF(1, 0, 1),
-        //MAKE_LMS8001_PLL_CONFIGURATION_PLL_CFG_XBUF(0, 0, 1),
+        pll_vreg,
+        pll_cfg_xbuf,
 
         ////////////////////////////////////////////////////////////////////////////////////
         MAKE_LMS8001_PLL_PROFILE_0_PLL_ENABLE_n(1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1),
     };
 
-    if (stepping > LMS8_MPW2024)
-        return -EINVAL;
-
-    out->stepping = stepping;
-
-    out->pll.PLL_VREG = lms_init[4];
-    out->pll.PLL_CFG_XBUF = lms_init[5];
+    // The low 16 bits of a write word are the register value
+    out->pll.PLL_VREG = pll_vreg & 0xffff;
+    out->pll.PLL_CFG_XBUF = pll_cfg_xbuf & 0xffff;
 
     out->dev = dev;
     out->subdev = subdev;
