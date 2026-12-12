@@ -775,6 +775,11 @@ static int pcie_filtering_params_parse(unsigned pcount, const char** filterparam
         if (strcmp(filterparams[k], "bus") == 0) {
             unsigned j;
 
+            if (val == NULL) {
+                USDR_LOG("PCIE", USDR_LOG_ERROR, "Parameter `bus` requires a value!\n");
+                return -EINVAL;
+            }
+
             // Filter by BUS
             if (strncmp(val, "/dev/", 5) == 0) {
                 j = 0;
@@ -885,6 +890,11 @@ int pcie_uram_plugin_create(unsigned pcount, const char** devparam, const char**
 
     for (unsigned k = 0; k < pcount; k++) {
         if (strcmp(devparam[k], "mmapio") == 0) {
+            if (devval[k] == NULL) {
+                USDR_LOG("PCIE", USDR_LOG_ERROR, "Parameter `mmapio` requires a value!\n");
+                return -EINVAL;
+            }
+
             mmapedio = (devval[k][0] == '1' || devval[k][0] == 'o') ? true : false;
 
             USDR_LOG("PCIE", USDR_LOG_INFO, "mmaped IO is %s\n",

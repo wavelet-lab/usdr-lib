@@ -96,6 +96,11 @@ int usb_filtering_params_parse(unsigned pcount, const char** devparam,
     for (unsigned k = 0; k < pcount; k++) {
         const char* val = devval[k];
         if (strcmp(devparam[k], "bus") == 0) {
+            if (val == NULL) {
+                USDR_LOG("USBX", USDR_LOG_ERROR, "Parameter `bus` requires a value!\n");
+                return -EINVAL;
+            }
+
             // Filter by BUS
             if (strncmp(val, "usb", 3)) {
                 // Non-compatible bus

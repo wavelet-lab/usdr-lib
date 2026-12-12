@@ -1128,6 +1128,12 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
     const char* fe = NULL;
 
     for (unsigned i = 0; i < pcount; i++) {
+        if (devval[i] == NULL &&
+            (strcmp(devparam[i], "extclk") == 0 || strcmp(devparam[i], "extref") == 0)) {
+            USDR_LL_LOG(dev, "UDEV", USDR_LOG_ERROR, "Parameter `%s` requires a value!\n", devparam[i]);
+            return -EINVAL;
+        }
+
         if (strcmp(devparam[i], "extclk") == 0) {
             const char* val = devval[i];
             if (*val == '1' || *val == 'o') {
