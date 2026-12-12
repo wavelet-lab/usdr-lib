@@ -87,11 +87,22 @@ static void _usdr_dmd_parse_params(const char* connection_string, struct dev_par
         pd->value[number] = val;
 
         USDR_LOG("DSTR", USDR_LOG_TRACE, " dev param list %d: `%s`=`%s`\n",
-                 number, pd->params[number], pd->value[number]);
+                 number, pd->params[number], val ? val : "");
         number++;
     }
 
     pd->num = number;
+}
+
+// A key may come without a value ("nodec", "/dev/usdr0"), so value[k] is NULL
+// for "bus" as well as for "bus=". Keys that need one must check it first.
+static int _usdr_dmd_require_value(const struct dev_params *pd, unsigned k)
+{
+    if (pd->value[k] != NULL)
+        return 0;
+
+    USDR_LOG("DSTR", USDR_LOG_ERROR, "Parameter `%s` requires a value!\n", pd->params[k]);
+    return -EINVAL;
 }
 
 int usdr_dmd_discovery(const char* filer_string, unsigned max_buf, char* devlist)
@@ -99,6 +110,13 @@ int usdr_dmd_discovery(const char* filer_string, unsigned max_buf, char* devlist
     char discoverd[4096];
     struct dev_params par;
     _usdr_dmd_parse_params(filer_string, &par);
+
+    for (unsigned k = 0; k < par.num; k++) {
+        if (strcmp(par.params[k], "bus") == 0 && _usdr_dmd_require_value(&par, k)) {
+            *devlist = 0;
+            return -EINVAL;
+        }
+    }
 
     int res = lowlevel_discovery(par.num, (const char**)par.params, (const char**)par.value,
                                  sizeof(discoverd), discoverd);
@@ -185,10 +203,16 @@ int usdr_dmd_create_string(const char* connection_string, pdm_dev_t* odev)
 
     for (unsigned k = 0; k < par.num; k++) {
         if (strcmp(par.params[k], "cpulimit") == 0) {
+            if (_usdr_dmd_require_value(&par, k))
+                return -EINVAL;
+
             max_cpu = atoi(par.value[k]);
             USDR_LOG("DSTR", USDR_LOG_WARNING, "Limiting CPU feature to %d\n", max_cpu);
             break;
         } else if (strcmp(par.params[k], "bus") == 0) {
+            if (_usdr_dmd_require_value(&par, k))
+                return -EINVAL;
+
             bus_idx = k;
             snprintf(bus_buffer, sizeof(bus_buffer), "%s", par.value[k]);
 
@@ -204,6 +228,9 @@ int usdr_dmd_create_string(const char* connection_string, pdm_dev_t* odev)
             }
             bus_cnt = j;
         } else if (strcmp(par.params[k], "loglevel") == 0) {
+            if (_usdr_dmd_require_value(&par, k))
+                return -EINVAL;
+
             int loglevel = atoi(par.value[k]);
             usdrlog_setlevel(NULL, loglevel);
         }

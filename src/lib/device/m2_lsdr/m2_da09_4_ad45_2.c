@@ -1000,6 +1000,12 @@ int usdr_device_m2_d09_4_ad45_2_initialize(pdevice_t udev, unsigned pcount, cons
     d->decim = 2;
 
     for (unsigned i = 0; i < pcount; i++) {
+        if (devval[i] == NULL &&
+            (strcmp(devparam[i], "lmk") == 0 || strcmp(devparam[i], "decim") == 0)) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_ERROR, "Parameter `%s` requires a value!\n", devparam[i]);
+            return -EINVAL;
+        }
+
         if (strcmp(devparam[i], "lmk") == 0) {
             try_lmk = atoi(devval[i]) == 0 ? false : true;
         }
