@@ -577,6 +577,7 @@ int mdev_create(unsigned pcnt, const char** names, const char** values, lldev_t*
             const uint8_t* uuid = lowlevel_get_uuid(obj->real[i]);
             if (memcmp(uuid_master, uuid, 16) != 0) {
                 USDR_LOG("DSTR", USDR_LOG_WARNING, "Device %d isn't compatible with master!\n", i);
+                res = -EINVAL;
                 goto error_init;
             }
         }
