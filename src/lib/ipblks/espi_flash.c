@@ -5,7 +5,6 @@
 #include <usdr_logging.h>
 #include <stdio.h>
 #include <string.h>
-#include <assert.h>
 
 // Check data sanity before being written
 #define DEBUG_CHECK_RAM
@@ -279,6 +278,9 @@ int espi_flash_read(lldev_t dev, subdev_t subdev, unsigned cfg_base,
 {
     int res = -EINVAL;
     uint32_t addr = flash_off;
+    // The core's buffer is read in whole 32-bit words: go through a local
+    // block, the caller's buffer may end before the last word does
+    uint32_t blk[LOCAL_BLK_LEN / 4];
     while (size > 0) {
         uint32_t bsz = (size > LOCAL_BLK_LEN) ? LOCAL_BLK_LEN : size;
         uint32_t iosz = (((bsz + 3) / 4)) * 4;
@@ -290,10 +292,11 @@ int espi_flash_read(lldev_t dev, subdev_t subdev, unsigned cfg_base,
             return res;
 
         res = lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_HWREG, cfg_mmap_base,
-                                           iosz, out, 0, NULL);
+                                           iosz, blk, 0, NULL);
         if (res)
             return res;
 
+        memcpy(out, blk, bsz);
         out += bsz;
         size -= bsz;
         addr += bsz;
@@ -367,6 +370,13 @@ static int _espi_flash_erase(lldev_t dev, subdev_t subdev, unsigned cfg_base, ui
 
     if (size <= subsector_msk)
 		return -EINVAL;
+
+    // Nothing but whole subsectors can be erased: find that out before the
+    // first one is gone, not at the tail
+    bool full_erase = (addr == 0 && size == ~((uint32_t)0));
+    if (!full_erase && (((addr & subsector_msk) != 0) || ((size & subsector_msk) != 0))) {
+        return -EINVAL;
+    }
 
 	do {
 		if (addr == 0 && size == ~((uint32_t)0)) {
@@ -453,36 +463,50 @@ int espi_flash_write(lldev_t dev, subdev_t subdev, unsigned cfg_base, unsigned c
                      const uint8_t* in, uint32_t size, uint32_t flash_off, unsigned flags)
 {
     int res = -EINVAL;
+    bool skip_header = (flags & ESPI_FLASH_DONT_WRITE_HEADER) == ESPI_FLASH_DONT_WRITE_HEADER;
+    if (skip_header && size < 256)
+        return -EINVAL;
+
     if ((flags & ESPI_FLASH_DONT_ERASE) != ESPI_FLASH_DONT_ERASE) {
         res = _espi_flash_erase(dev, subdev, cfg_base, flash_off, size);
         if (res)
             return res;
     }
 
-    if ((flags & ESPI_FLASH_DONT_WRITE_HEADER) == ESPI_FLASH_DONT_WRITE_HEADER) {
+    if (skip_header) {
         size -= 256;
         flash_off += 256;
         in += 256;
     }
 
     uint32_t addr = flash_off;
+    // The core's buffer is written in whole 32-bit words: go through a local
+    // block, the caller's data may end before the last word does
+    uint32_t blk[LOCAL_BLK_LEN / 4];
     while (size > 0) {
         uint32_t bsz = (size > LOCAL_BLK_LEN) ? LOCAL_BLK_LEN : size;
         uint32_t iosz = (((bsz + 3) / 4)) * 4;
 
+        memset(blk, 0xff, sizeof(blk));
+        memcpy(blk, in, bsz);
+
         res = lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_HWREG, cfg_mmap_base,
-                                           0, NULL, iosz, in);
+                                           0, NULL, iosz, blk);
         if (res)
             return res;
 #ifdef DEBUG_CHECK_RAM
-        uint32_t tmp[64];
+        uint32_t tmp[LOCAL_BLK_LEN / 4];
         res = lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_HWREG, cfg_mmap_base,
                                            iosz, tmp, 0, NULL);
         if (res)
             return res;
 
-        res = memcmp(tmp, in, iosz);
-        assert (res == 0);
+        if (memcmp(tmp, blk, iosz) != 0) {
+            // The page is not programmed with data that did not reach the core intact
+            USDR_LOG("FLSH", USDR_LOG_ERROR, "Flash write: data read back from the core buffer differs, addr=%u size=%d; page not written\n",
+                     addr, bsz);
+            return -EIO;
+        }
 #endif
 
         res = _espi_flash_write(dev, subdev, cfg_base, ESPI_CMD_QCPP_0, bsz, addr);
