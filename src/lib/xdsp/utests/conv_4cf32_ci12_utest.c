@@ -12,13 +12,13 @@
 
 #undef DEBUG_PRINT
 
-#define PACKET_SIZE (8192u)
+#define PACKET_SIZE (262144u)
 #define OUT_BZ (PACKET_SIZE * sizeof(float) * 3 / 8)
 
 #define CONV_SCALE (1.0f/32767)
 #define EPS (5E-4)
 
-static const unsigned packet_lens[4] = { 1111u, 4123u, PACKET_SIZE, 262144u };
+static const unsigned packet_lens[4] = { 1111u, 4123u, 8192u, PACKET_SIZE };
 
 #define SPEED_MEASURE_ITERS 1000000
 

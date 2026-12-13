@@ -14,9 +14,10 @@ for (; i >= 8; i -= 8) {
 if(i >= 4)
 {
     float f = *indata / CONV_SCALE;
-    wu_i16b_t c = {I16RND(f)};
+    int16_t n = I16RND(f);
+    wu_i16b_t c = {(int16_t)((uint16_t)n >> 4)};
 
     *(outdata++) = c.b[0];
-    *(outdata++) = c.b[1] >> 4;
+    *(outdata++) = c.b[1];
     i -= 4;
 }
