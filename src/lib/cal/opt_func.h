@@ -31,6 +31,7 @@ typedef int (*evaluate_fn_t)(void* param, int value, int* func);
 /* find local minimum of fn() within [start; stop] range
  * px stored x
  * pfx stored fn(x)
+ * The ends may be given in either order.
  */
 int find_golden_min(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pfx, int exparam);
 
@@ -62,10 +63,20 @@ struct opt_iteration2d
 {
     evaluate_fnN_t func;
     search_function_t sf;
-    opt_par_limits_t limit[2];
+    opt_par_limits_t limit[2]; // [0] for the first parameter (x), [1] for the second (y); see find_best_2d()
     int exparam; //Extra tune parameter for optimization function
 };
 
+/* Minimise func over two parameters, one at a time (x, then y), in max_count stages.
+ *
+ * The limits of the first stage, ops[0], are the range of each parameter: the search starts in
+ * the middle of it and the first stage covers all of it. The range need not be centred on 0.
+ * The limits of every later stage are offsets from the best point found so far, min <= 0 <= max
+ * for a window around it. The window is cut to the range of the parameter.
+ *
+ * Stops after the stage that brings the result below stop_when.
+ * -EINVAL if max_count is 0 or a stage has min > max.
+ */
 int find_best_2d(struct opt_iteration2d *ops, unsigned max_count, void* param, int stop_when,
                  int *px, int *py, int *pfxy);
 

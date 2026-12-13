@@ -214,11 +214,25 @@ int cal_find_best_fit_ph_per(const cfolat64_t* d, const unsigned size, float amp
     fd.scale_result = 10000;
     fd.scale_period = 100;
 
+    const int ph_max = ph_steps - 1;
+    const int per_min = 8 * fd.scale_period;
+    const int per_max = 384 * fd.scale_period;
+
     for (unsigned i = 0; i < STEPS; i++) {
-        o[i].limit[0].min = 0;
-        o[i].limit[0].max = ph_steps - 1;
-        o[i].limit[1].min = 8 * fd.scale_period;
-        o[i].limit[1].max = 384 * fd.scale_period;
+        if (i == 0) {
+            // The first stage gives the range of each parameter
+            o[i].limit[0].min = 0;
+            o[i].limit[0].max = ph_max;
+            o[i].limit[1].min = per_min;
+            o[i].limit[1].max = per_max;
+        } else {
+            // Later stages give offsets from the best point: wide enough to
+            // reach the whole range again from wherever that point is
+            o[i].limit[0].min = -ph_max;
+            o[i].limit[0].max = ph_max;
+            o[i].limit[1].min = -(per_max - per_min);
+            o[i].limit[1].max = per_max - per_min;
+        }
         o[i].func = _evaluate_mse_fit_pp_fn;
         o[i].sf = &find_golden_min;
         o[i].exparam = 0;

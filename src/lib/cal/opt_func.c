@@ -10,8 +10,10 @@
 int find_golden_min(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pv, int exparam)
 {
     float gr = 0.61803398875f;
-    int a = start;
-    int b = stop;
+    // The search narrows [a; b] from both sides and needs a <= b; the order
+    // the caller gave the ends in does not matter
+    int a = (start <= stop) ? start : stop;
+    int b = (start <= stop) ? stop : start;
     int d = (b - a) * gr;
     int x1 = a + d;
     int x2 = b - d;
@@ -102,6 +104,14 @@ struct _helper_fn_data
    // int exparam; //Extra parameter
 };
 
+// A point moved by an offset and kept inside [min; max]; in 64 bits, the sum
+// of two valid values may not fit into int
+static int _offset_clamped(int v, int off, int min, int max)
+{
+    int64_t r = (int64_t)v + off;
+    return (r < min) ? min : (r > max) ? max : (int)r;
+}
+
 static int _helper_find_best_eval(void* param, int value, int* func)
 {
     struct _helper_fn_data *fd = (struct _helper_fn_data *)param;
@@ -117,12 +127,21 @@ int find_best_2d(struct opt_iteration2d *ops, unsigned max_count, void* param, i
     int fxy = INT_MAX;
     int res;
     unsigned iter;
+
+    if (max_count == 0)
+        return -EINVAL;
+    for (iter = 0; iter < max_count; iter++) {
+        if (ops[iter].limit[0].min > ops[iter].limit[0].max || ops[iter].limit[1].min > ops[iter].limit[1].max)
+            return -EINVAL;
+    }
+
+    // The limits of the first stage are the range of each parameter
     int xmin = ops[0].limit[0].min;
     int xmax = ops[0].limit[0].max;
     int ymin = ops[0].limit[1].min;
     int ymax = ops[0].limit[1].max;
-    int x = (xmin + xmax) / 2;
-    int y = (ymin + ymax) / 2;
+    int x = ((int64_t)xmin + xmax) / 2;
+    int y = ((int64_t)ymin + ymax) / 2;
     struct _helper_fn_data fd;
     fd.param = param;
     int bx = x;
@@ -138,8 +157,12 @@ int find_best_2d(struct opt_iteration2d *ops, unsigned max_count, void* param, i
         //fd.exparam = ops->exparam;
         fd.func = c->func;
         fd.idx = 0;
-        res = c->sf(MAX(x + c->limit[0].min, xmin),
-                    MIN(x + c->limit[0].max, xmax),
+        // The first stage searches the whole range. The limits of a later
+        // stage are offsets from the best point so far; the window is cut to
+        // the range, down to its nearest end if it lies outside altogether
+        const bool whole = (iter == 0);
+        res = c->sf(whole ? xmin : _offset_clamped(x, c->limit[0].min, xmin, xmax),
+                    whole ? xmax : _offset_clamped(x, c->limit[0].max, xmin, xmax),
                     (void*)&fd, _helper_find_best_eval, &x, &fxy, c->exparam);
         if (res)
             return res;
@@ -151,8 +174,8 @@ int find_best_2d(struct opt_iteration2d *ops, unsigned max_count, void* param, i
         c->func(fd.param, 0, bx, NULL);
 
         fd.idx = 1;
-        res = c->sf(MAX(y + c->limit[1].min, ymin),
-                    MIN(y + c->limit[1].max, ymax),
+        res = c->sf(whole ? ymin : _offset_clamped(y, c->limit[1].min, ymin, ymax),
+                    whole ? ymax : _offset_clamped(y, c->limit[1].max, ymin, ymax),
                     (void*)&fd, _helper_find_best_eval, &y, &fxy, c->exparam);
         if (res)
             return res;
