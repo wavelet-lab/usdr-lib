@@ -1070,11 +1070,13 @@ static int _usdr_lms6002_dc_calib_rx(struct usdr_dev *d)
 
     res = res ? res : lms6002d_cal_txrxlpfdc(&d->lms, false);
     res = res ? res : lms6002d_cal_vga2(&d->lms);
-    res = res ? res : lms6002d_set_rx_extterm(&d->lms, false);
 
-    // Restore initial VGA2 gain values
-    res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
+    // Whatever happened above, put the mixer input back to the LNA and restore initial VGA2 gain values;
+    // a calibration that failed must not leave the receiver cut off
+    int res_restore = lms6002d_set_rx_extterm(&d->lms, false);
+    res_restore = res_restore ? res_restore : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
 
+    res = res ? res : res_restore;
     return res;
 }
 
