@@ -242,6 +242,17 @@ int pcie_reg_op_iommap(struct pcie_uram_dev* d, unsigned ls_op_addr,
     return 0;
 }
 
+// Register access through the mapped BAR when there is one (`mmapio=1` and
+// the mmap succeeded), through the driver otherwise
+static
+int pcie_reg_op(struct pcie_uram_dev* d, unsigned ls_op_addr,
+                uint32_t* ina, size_t meminsz, const uint32_t* outa, size_t memoutsz)
+{
+    return (d->mmaped_io) ?
+                pcie_reg_op_iommap(d, ls_op_addr, ina, meminsz, outa, memoutsz) :
+                pcie_reg_op_ioctl(d, ls_op_addr, ina, meminsz, outa, memoutsz);
+}
+
 
 #if 0
 static
@@ -333,9 +344,7 @@ int pcie_uram_ls_op(lldev_t dev, subdev_t subdev,
         uint32_t* ina = (uint32_t*)pin;
         const uint32_t* outa = (const uint32_t*)pout;
 
-        return (d->mmaped_io) ?
-                    pcie_reg_op_iommap(d, ls_op_addr, ina, meminsz, outa, memoutsz) :
-                    pcie_reg_op_ioctl(d, ls_op_addr, ina, meminsz, outa, memoutsz);
+        return pcie_reg_op(d, ls_op_addr, ina, meminsz, outa, memoutsz);
     }
     case USDR_LSOP_SPI: {
         uint32_t spi_param;
@@ -573,20 +582,23 @@ int pcie_uram_dma_wait_or_alloc(struct pcie_uram_dev* d, bool rx, stream_t chann
                 USDR_LL_LOG(&d->ll, "PCIE", USDR_LOG_CRITICAL_WARNING, "STR[%d]: PCIe %s dma buffer alloc error: %d!\n",
                          channel, rx ? "recv" : "send", res);
             } else if (rx) {
-                unsigned stat[4];
+                // Three status words are read; the fourth one pads the report
+                // to a whole OOB record and stays 0. All are 0 if the read fails.
+                uint32_t stat[4] = { 0, 0, 0, 0 };
                 // TODO: Remove hardcoded address to upper layer
-                pcie_reg_op_iommap(d, 4, &stat[0], 12, NULL, 0);
-                USDR_LL_LOG(&d->ll, "PCIE", USDR_LOG_NOTE, "STR[%d]: PCIe recv dma buffer alloc timed out stat=%08x:%08x:%08x %08x!\n",
-                         channel, stat[0], stat[1], stat[2], stat[3]);
+                pcie_reg_op(d, 4, &stat[0], 12, NULL, 0);
+                USDR_LL_LOG(&d->ll, "PCIE", USDR_LOG_NOTE, "STR[%d]: PCIe recv dma buffer alloc timed out stat=%08x:%08x:%08x!\n",
+                         channel, stat[0], stat[1], stat[2]);
 
-                uint32_t* oob32 = (uint32_t*)oob_ptr;
-                oob32[0] = stat[0];
-                oob32[1] = stat[1];
-                oob32[2] = stat[2];
+                // The status is handed to a caller that asked for OOB data, in
+                // place of the record of the block that did not arrive
+                if (oob_ptr && oob_size && *oob_size >= sizeof(stat)) {
+                    memcpy(oob_ptr, stat, sizeof(stat));
+                }
             } else {
-                unsigned stat[4];
+                uint32_t stat[4] = { 0, 0, 0, 0 };
                 // TODO: Remove hardcoded address to upper layer
-                pcie_reg_op_iommap(d, 28, &stat[0], 16, NULL, 0);
+                pcie_reg_op(d, 28, &stat[0], 16, NULL, 0);
                 USDR_LL_LOG(&d->ll, "PCIE", USDR_LOG_NOTE, "STR[%d]: PCIe send dma buffer alloc timed out stat=%08x:%08x:%08x %08x!\n",
                          channel, stat[0], stat[1], stat[2], stat[3]);
             }
