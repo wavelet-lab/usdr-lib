@@ -45,6 +45,14 @@ int lms6002d_spi_post(lms6002d_state_t* obj, uint16_t* regs, unsigned count)
     return 0;
 }
 
+// Cleanup writes: sent also when res already holds an error, which is then the one returned
+static
+int lms6002d_spi_post_always(lms6002d_state_t* obj, uint16_t* regs, unsigned count, int res)
+{
+    int res_post = lms6002d_spi_post(obj, regs, count);
+    return res ? res : res_post;
+}
+
 static
 int lms6002d_spi_rd(lms6002d_state_t* obj, uint8_t addr, uint8_t* data)
 {
@@ -73,6 +81,7 @@ int lms6002d_create(lldev_t dev, unsigned subdev, unsigned lsaddr, struct lms600
     out->top_encfg = (uint8_t)MAKE_LMS6002D_TOP_ENCFG(0, 1, 1, 0, 0, 1);
     out->top_enreg = (uint8_t)MAKE_LMS6002D_TOP_ENREG(0, 0, 0, 0, 0, 0, 0, 0);
     out->rxpll_vco_div_bufsel = (uint8_t)MAKE_LMS6002D_RXPLL_VCO_DIV_BUFSEL(0, 0, 1);
+    out->rfe_in1sel_dci = (uint8_t)MAKE_LMS6002D_RFE_IN1SEL_DCI(1, 0);
     out->rfe_gain_lna_sel = 0xc0;
     out->trf_pa_ctrl = (uint8_t)MAKE_LMS6002D_TRF_PA_CTRL(0, 0);
     out->trf_vga1_gain = (uint8_t)GET_LMS6002D_TRF_VGA1GAIN_VGA1GAIN(21);
@@ -566,12 +575,13 @@ int lms6002d_set_rxvga2ab_gain(lms6002d_state_t* obj, unsigned vga2a, unsigned v
 
 int lms6002d_set_rx_extterm(lms6002d_state_t* obj, bool extterm)
 {
+    // IN1SEL_MIX shares its register with the RX I DC offset, which has to stay as it was set
+    SET_LMS6002D_RFE_IN1SEL_DCI_IN1SEL_MIX(obj->rfe_in1sel_dci, extterm ? 0 : 1);
+
     uint16_t regs[] = {
-        0x8000 | 0x7100 | (obj->rfe_in1sel_dci & 0x7f) | (extterm ? 0 : 0x80),
+        MAKE_LMS6002D_REG_WR(RFE_IN1SEL_DCI, obj->rfe_in1sel_dci),
         0x8000 | 0x7c00 | (extterm ? 4 : 0), // RINEN_MIX_RXFE
     };
-
-    //obj->rxfe_0x71 = regs[0];
 
     return lms6002d_spi_post(obj, regs, SIZEOF_ARRAY(regs));
 }
@@ -606,7 +616,7 @@ int lms6002d_set_tx_path(lms6002d_state_t* obj, unsigned path)
 static
 int lms6002d_calibration_loop(lms6002d_state_t* obj, uint16_t reg, uint8_t addr, uint8_t *pureg)
 {
-    uint8_t ureg, ulck;
+    uint8_t ureg = 0, ulck;
     int res;
     bool fail = true;
     // Do calibration
@@ -707,30 +717,22 @@ int lms6002d_cal_lpf(lms6002d_state_t* obj)
         MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg),
     };
     res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
-    if (res)
-        return res;
-
-    res = lms6002d_calibration_loop(obj, 0, 0, &ureg);
+    res = res ? res : lms6002d_calibration_loop(obj, 0, 0, &ureg);
     if (res == 0) {
         uint16_t regs_c1[] = {
             MAKE_LMS6002D_RXLPF_DACBP(0, ureg),
             MAKE_LMS6002D_TXLPF_DACBP(0, ureg),
         };
         res = lms6002d_spi_post(obj, regs_c1, SIZEOF_ARRAY(regs_c1));
-        if (res)
-            return res;
-
     }
 
+    // Switch the calibration off whatever happened above, and report what happened above
     SET_LMS6002D_TOP_ENREG_CLK_LPF_CAL(obj->top_enreg, 0);
 
     regs_0[0] = MAKE_LMS6002D_AFE_MISC(1, 1, 1, 1, 1, 1); //Power down DC offset comparators
     regs_0[1] = MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg);
-    res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
-    if (res)
-        return res;
-
-    return 0;
+    res = lms6002d_spi_post_always(obj, regs_0, SIZEOF_ARRAY(regs_0), res);
+    return res;
 }
 
 
@@ -748,29 +750,17 @@ int lms6002d_cal_txrxlpfdc(lms6002d_state_t* obj, bool tx)
     };
 
     res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
-    if (res)
-        return res;
+    res = res ? res : lms6002d_calibration_loop(obj, breg, 0, &ureg_i);
+    res = res ? res : lms6002d_calibration_loop(obj, breg, 1, &ureg_q);
 
-    res = lms6002d_calibration_loop(obj, breg, 0, &ureg_i);
-    if (res)
-        goto fail_i;
-
-    res = lms6002d_calibration_loop(obj, breg, 1, &ureg_q);
-    if (res)
-        goto fail_q;
-
-fail_i:
-fail_q:
+    // Switch the calibration clocks off whatever happened above, and report what happened above
     SET_LMS6002D_TOP_ENREG_CLK_LPF_CAL(obj->top_enreg, 0);
     SET_LMS6002D_TOP_ENREG_CLK_RX_RPL_DCCAL(obj->top_enreg, 0);
     SET_LMS6002D_TOP_ENREG_CLK_TX_RPL_DCCAL(obj->top_enreg, 0);
 
     regs_0[0] = MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg);
-    res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
-    if (res)
-        return res;
-
-    return 0;
+    res = lms6002d_spi_post_always(obj, regs_0, SIZEOF_ARRAY(regs_0), res);
+    return res;
 }
 
 int lms6002d_cal_vga2(lms6002d_state_t* obj)
@@ -820,16 +810,15 @@ int lms6002d_cal_vga2(lms6002d_state_t* obj)
         goto fail_cal;
 
 fail_cal:
+    // Switch the calibration off whatever happened above, and report what happened above
     SET_LMS6002D_TOP_ENREG_CLK_RX_VGA2_DCCAL(obj->top_enreg, 0);
     regs_0[0] = MAKE_LMS6002D_RXVGA2_PD_CALIB(1, 1); // Turn off VGA2 comparators
     regs_0[1] = MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg);
-    res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
-    if (res)
-        return res;
+    res = lms6002d_spi_post_always(obj, regs_0, SIZEOF_ARRAY(regs_0), res);
 
-    USDR_LOG("6002", USDR_LOG_INFO, "VGA2 calibration done [%d, %d, %d, %d, %d]\n",
-             ureg_dcref, ureg_2ai, ureg_2aq, ureg_2bi, ureg_2bq);
-    return 0;
+    USDR_LOG("6002", USDR_LOG_INFO, "VGA2 calibration %s [%d, %d, %d, %d, %d]\n",
+             res ? "failed" : "done", ureg_dcref, ureg_2ai, ureg_2aq, ureg_2bi, ureg_2bq);
+    return res;
 }
 
 int lms6002d_cal_lpf_bandwidth(lms6002d_state_t* obj, unsigned bcode, bool do_tune)
@@ -880,9 +869,11 @@ int lms6002d_cal_lpf_bandwidth(lms6002d_state_t* obj, unsigned bcode, bool do_tu
 
 int lms6002d_set_rxfedc(lms6002d_state_t* obj, int8_t dci, int8_t dcq)
 {
+    SET_LMS6002D_RFE_IN1SEL_DCI_DCOFF_I(obj->rfe_in1sel_dci, (uint8_t)dci);
+
     uint16_t regs[] = {
-        MAKE_LMS6002D_RFE_IN1SEL_DCI(1, dci),
-        MAKE_LMS6002D_RFE_INLOAD_DCQ(1, dcq),
+        MAKE_LMS6002D_REG_WR(RFE_IN1SEL_DCI, obj->rfe_in1sel_dci),
+        MAKE_LMS6002D_RFE_INLOAD_DCQ(1, (uint8_t)dcq),
     };
     return lms6002d_spi_post(obj, regs, SIZEOF_ARRAY(regs));
 }
