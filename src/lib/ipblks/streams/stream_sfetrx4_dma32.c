@@ -22,6 +22,10 @@
 
 #define MINIM_FWID_COMPAT   0xd2b10c09
 
+// Maximum number of logical channels of a TX stream, i.e. of user buffers per
+// send call; _sfetrx4_stream_send() keeps a copy of their pointers on stack
+#define MAX_TX_LOGIC_CHANS  16
+
 struct stream_stats {
     uint64_t wirebytes;
     uint64_t symbols;
@@ -371,7 +375,7 @@ int _sfetrx4_stream_send(stream_handle_t* str,
     }
 
     if (brst_samples < samples) {
-        const char* nstreams[16];
+        const char* nstreams[MAX_TX_LOGIC_CHANS];
         unsigned host_off = stream->tf_size(brst_samples * stream->wire_bps / 8, true) / stream->channels;
         assert(stream->channels <= SIZEOF_ARRAY(nstreams));
 
@@ -466,7 +470,9 @@ int _sfetrx4_stream_send(stream_handle_t* str,
     size_t wire_len;
     if ((bursts > 1) && (wire_bytes & brst_align)) {
         void* dma_buffer = buffer;
-        const void* nstreams[16];
+        const void* nstreams[MAX_TX_LOGIC_CHANS];
+        assert(stream->channels <= SIZEOF_ARRAY(nstreams));
+
         memcpy(nstreams, stream_buffs, sizeof(void*) * stream->channels);
         unsigned host_off = host_bytes / stream->channels;
 
@@ -965,6 +971,12 @@ static int initialize_stream_tx_32(device_t* device,
     if (*sc.sfmt == '&') {
         logicchs = 1;
         sc.sfmt++;
+    }
+
+    if (logicchs > MAX_TX_LOGIC_CHANS) {
+        USDR_LL_LOG(dev, "DSTR", USDR_LOG_ERROR, "TX Stream: %d logical channels requested, maximum is %d\n",
+                 logicchs, MAX_TX_LOGIC_CHANS);
+        return -EINVAL;
     }
 
     res = sfe_tx4_check_format(&sc);
