@@ -11,7 +11,10 @@
 
 #ifdef __linux
 #include <sys/eventfd.h>
-static int fdevent_create(unsigned initial) { return eventfd(initial, EFD_SEMAPHORE | EFD_SEMAPHORE); }
+// One count per ready buffer, taken one at a time (EFD_SEMAPHORE). The read
+// never blocks (EFD_NONBLOCK): see buffers_ready_wait() for who does the
+// waiting. Not inherited across exec() (EFD_CLOEXEC)
+static int fdevent_create(unsigned initial) { return eventfd(initial, EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC); }
 static int fdevent_destroy(int fd) { return close(fd); }
 static int fdevent_post(int fd, unsigned count) {
     uint64_t v = count;
@@ -508,6 +511,17 @@ unsigned buffers_consume(struct buffers *prxb)
     return (prxb->bufno_cons++) & (prxb->buf_max - 1);
 }
 
+// Takes one ready buffer, in one of two ways that do not mix.
+//
+// Semaphore mode (fd_event < 0): blocks here, up to timeout_us, until a buffer
+// is ready; see usdr_sem_wait_ex() for the timeout values.
+//
+// Event fd mode (fd_event >= 0, stream created with LLSF_NEED_FDPOLL): the
+// waiting is not done here. The application has the fd, underlying_fd of the
+// stream, in its own poll()/select()/epoll() loop, and calls in when the fd has
+// fired to take the buffer. So this must never block, or it would stall that
+// loop and everything else it serves: timeout_us is ignored, and if there is
+// nothing to take (the count was taken already) it returns -EAGAIN at once.
 int buffers_ready_wait(struct buffers *rxb, int64_t timeout_us)
 {
     int res;
