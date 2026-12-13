@@ -127,7 +127,7 @@ int device_bus_drp_generic_op(lldev_t dev, subdev_t subdev, const device_bus_t* 
     int res;
     unsigned bus = ls_op_addr >> 16;
     unsigned cmd;
-    if (bus > db->drp_count) {
+    if (bus >= db->drp_count) {
         return -EINVAL;
     }
 
