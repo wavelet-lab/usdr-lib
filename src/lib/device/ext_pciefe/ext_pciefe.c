@@ -466,17 +466,19 @@ int board_ext_pciefe_updpwr(board_ext_pciefe_t* ob)
     return res;
 }
 
+// Names of the rx_filters, tx_filters and trx_path values; their sizes are the
+// ranges board_ext_pciefe_cmd_wr() accepts for the three selectors
+static const char* s_name_rx_p[] = { "lpf1200", "lpf2100", "bpf2100_3000", "bpf3000_4200" };
+static const char* s_name_tx_p[] = { "lpf400", "lpf1200", "lpf2100", "lpf4200" };
+static const char* s_name_trx_p[] = { "bypass", "band2", "band3", "band5", "band7", "band8" };
+
 int board_ext_pciefe_updfe(board_ext_pciefe_t* ob)
 {
     uint32_t regs[2] = {0, 0};
     int res = 0;
 
-    static const char* name_rx_p[] = { "lpf1200", "lpf2100", "bpf2100_3000", "bpf3000_4200" };
-    static const char* name_tx_p[] = { "lpf400", "lpf1200", "lpf2100", "lpf4200" };
-    static const char* name_trx_p[] = { "bypass", "band2", "band3", "band5", "band7", "band8" };
-
     USDR_LOG("PCIF", USDR_LOG_INFO, "PCIeFE RX=%s TX=%s TRX=%s LNA=%d PA=%d ATTN=%d LB=%d\n",
-             name_rx_p[ob->rxsel], name_tx_p[ob->txsel], name_trx_p[ob->trxsel], ob->lna_en, ob->pa_en, ob->rxattn, ob->trxloopback);
+             s_name_rx_p[ob->rxsel], s_name_tx_p[ob->txsel], s_name_trx_p[ob->trxsel], ob->lna_en, ob->pa_en, ob->rxattn, ob->trxloopback);
 
     switch (ob->board) {
     case V0_QORVO:
@@ -662,9 +664,21 @@ int board_ext_pciefe_cmd_wr(board_ext_pciefe_t* ob, uint32_t addr, uint32_t reg)
     unsigned i2ca_dac = MAKE_LSOP_I2C_ADDR(LSOP_I2C_INSTANCE(ob->i2c_loc), LSOP_I2C_BUSNO(ob->i2c_loc), I2C_ADDR_DAC);
 
     switch (addr) {
-    case FECMD_TXSEL: ob->txsel = reg; break;
-    case FECMD_RXSEL: ob->rxsel = reg; break;
-    case FECMD_DUPLSEL: ob->trxsel = reg; break;
+    case FECMD_TXSEL:
+        if (reg >= SIZEOF_ARRAY(s_name_tx_p))
+            return -EINVAL;
+        ob->txsel = reg;
+        break;
+    case FECMD_RXSEL:
+        if (reg >= SIZEOF_ARRAY(s_name_rx_p))
+            return -EINVAL;
+        ob->rxsel = reg;
+        break;
+    case FECMD_DUPLSEL:
+        if (reg >= SIZEOF_ARRAY(s_name_trx_p))
+            return -EINVAL;
+        ob->trxsel = reg;
+        break;
     case FECMD_CTRL_LNA: ob->lna_en = reg; break;
     case FECMD_CTRL_PA: ob->pa_en = reg; break;
     case FECMD_GPS: ob->gps_en = reg; break;
