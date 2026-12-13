@@ -105,11 +105,6 @@ int16_t* filter_data_ptr(filter_data_t* o)
     return (int16_t*)o->user_data;
 }
 
-int16_t* filter_data_ptr2(filter_data_t* o)
-{
-    return (int16_t*)o->user_data;
-}
-
 void filter_data_process(filter_data_t* o, int16_t* out)
 {
     o->func(o->history_data, o->filter_data, out, o->blocksz,

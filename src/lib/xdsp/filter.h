@@ -21,7 +21,6 @@ void filter_data_free(filter_data_t* o);
 
 /* get pointer to store input data */
 int16_t* filter_data_ptr(filter_data_t* o);
-int16_t* filter_data_ptr2(filter_data_t* o);
 
 /* process filtration using stored data and save history for next step */
 void filter_data_process(filter_data_t* o, int16_t* out);
