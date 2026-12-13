@@ -6,7 +6,7 @@
 static lmk05318_out_config_t cfg[OUTS_LEN];
 static lmk05318_state_t dev;
 
-void lmk05318_registers_map_reset();
+void lmk05318_registers_map_reset(lmk05318_state_t* d);
 
 static void setup()
 {
@@ -28,7 +28,7 @@ static void setup()
     res = res ? res : lmk05318_port_request(p++, 7,         1,  true, OUT_OFF);
     ck_assert_int_eq( res, 0 );
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
 }
 
 static void teardown()
@@ -37,7 +37,7 @@ static void teardown()
 
 START_TEST(lmk05318_solver_test1)
 {
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
     int res = lmk05318_solver(&dev, cfg, SIZEOF_ARRAY(cfg));
     ck_assert_int_eq( res, 0 );
 }
@@ -73,7 +73,7 @@ START_TEST(lmk05318_solver_test3)
     res = res ? res : lmk05318_set_port_affinity(p++, AFF_APLL2);
     ck_assert_int_eq( res, 0 );
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
     res = lmk05318_solver(&dev, cfg, SIZEOF_ARRAY(cfg));
     ck_assert_int_eq( res, 0 );
 }
@@ -111,11 +111,11 @@ START_TEST(lmk05318_solver_test4)
     res = res ? res : lmk05318_set_port_affinity(p++, AFF_APLL2);
     ck_assert_int_eq( res, 0 );
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
     res = lmk05318_solver(&dev, cfg, 4);
     ck_assert_int_eq( res, 0 );
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
     res = lmk05318_solver(&dev, cfg + 4, 4);
     ck_assert_int_eq( res, 0 );
 }
@@ -136,7 +136,7 @@ START_TEST(lmk05318_solver_test5)
     res = res ? res : lmk05318_port_request(p++, 7,         1, false, LVCMOS_P_N);
     ck_assert_int_eq( res, 0 );
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(&dev);
     res = lmk05318_solver(&dev, cfg, SIZEOF_ARRAY(cfg));
     ck_assert_int_eq( res, 0 );
 
