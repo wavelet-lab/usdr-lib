@@ -23,6 +23,7 @@ int common_ti_calc_sync_delay(uint32_t clkpos, unsigned* calced_delay)
 
     unsigned i = 0;
     uint8_t idx_found[WBSIZE];
+    memset(idx_found, 0u, sizeof(idx_found));
 
     while(i < WBSIZE)
     {
@@ -42,9 +43,9 @@ int common_ti_calc_sync_delay(uint32_t clkpos, unsigned* calced_delay)
         {
             idx_found[i] = 1;
             i += 2;
+        } else {
+            ++i;
         }
-
-        idx_found[i++] = 0;
     }
 
     uint8_t first_raise = 0xff, second_raise = 0xff;
