@@ -1914,6 +1914,13 @@ int SoapyUSDR::readStream(
     }
 
     if (ustr->rxcbuf.size() > 0) {
+        // A packet is received straight into the ring, so one packet has to
+        // fit behind the unread data. The ring was sized from the first odd
+        // sized request; a larger one later gets a short read instead of
+        // waiting for more than the ring can hold.
+        const size_t ring_syms = ustr->rxcbuf[0]->size * ustr->nfo.pktsyms / ustr->nfo.pktbszie;
+        numElems = std::min(numElems, ring_syms - ustr->nfo.pktsyms);
+
         size_t req_bytes = numElems * ustr->nfo.pktbszie / ustr->nfo.pktsyms;
         do {
             // fprintf(stderr, "rxcb wpos=%lld rpos=%lld req_bytes=%lld\n",
@@ -1971,6 +1978,16 @@ int SoapyUSDR::readStream(
             ustr->rxcbuf.resize(_rx_log_chans);
             for (unsigned i = 0; i < _rx_log_chans; i++) {
                 ustr->rxcbuf[i] = ring_circbuf_create(blksz_bytes);
+                if (ustr->rxcbuf[i] == nullptr) {
+                    for (unsigned j = 0; j < i; j++) {
+                        ring_circbuf_destroy(ustr->rxcbuf[j]);
+                    }
+                    ustr->rxcbuf.resize(0);
+
+                    SoapySDR::logf(SOAPY_SDR_ERROR, "SoapyUSDR::readStream(%s) unable to allocate the jitter buffer",
+                                   ustr->stream);
+                    return SOAPY_SDR_STREAM_ERROR;
+                }
             }
 
             // Reenter
