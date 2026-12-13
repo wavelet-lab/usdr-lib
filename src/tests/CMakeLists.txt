@@ -17,3 +17,6 @@ target_link_libraries(usdr_simple_api_test usdr)
 add_executable(lowlevel_lvds_perf lowlevel_lvds_perf.c)
 target_link_libraries(lowlevel_lvds_perf usdr)
 
+
+add_executable(lowlevel_rffe_sky13638 lowlevel_rffe_sky13638.c)
+target_link_libraries(lowlevel_rffe_sky13638 usdr)
