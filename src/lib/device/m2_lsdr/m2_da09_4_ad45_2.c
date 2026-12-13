@@ -1205,7 +1205,10 @@ static
 int usdr_device_m2_d09_4_ad45_2_create(lldev_t dev, device_id_t devid)
 {
     int res;
-    struct dev_m2_d09_4_ad45_2 *d = (struct dev_m2_d09_4_ad45_2 *)malloc(sizeof(struct dev_m2_d09_4_ad45_2));
+    struct dev_m2_d09_4_ad45_2 *d = (struct dev_m2_d09_4_ad45_2 *)calloc(1, sizeof(struct dev_m2_d09_4_ad45_2));
+    if (d == NULL)
+        return -ENOMEM;
+
     res = usdr_device_base_create(&d->base, dev);
     if (res) {
         goto failed_free;

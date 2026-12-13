@@ -1683,7 +1683,10 @@ int usdr_device_m2_lm7_1_create(lldev_t dev, device_id_t devid)
     int res;
     unsigned hwid, did;
 
-    struct dev_m2_lm7_1_gps *d = (struct dev_m2_lm7_1_gps *)malloc(sizeof(struct dev_m2_lm7_1_gps));
+    struct dev_m2_lm7_1_gps *d = (struct dev_m2_lm7_1_gps *)calloc(1, sizeof(struct dev_m2_lm7_1_gps));
+    if (d == NULL)
+        return -ENOMEM;
+
     res = xsdr_ctor(dev, &d->xdev);
     if (res){
         goto failed_free;

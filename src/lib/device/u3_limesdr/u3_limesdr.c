@@ -440,7 +440,10 @@ static
 int limesdr_device_create(lldev_t dev, device_id_t devid)
 {
     int res;
-    struct dev_limesdr *d = (struct dev_limesdr *)malloc(sizeof(struct dev_limesdr));
+    struct dev_limesdr *d = (struct dev_limesdr *)calloc(1, sizeof(struct dev_limesdr));
+    if (d == NULL)
+        return -ENOMEM;
+
     res = limesdr_ctor(dev, &d->limedev);
     if (res){
         goto failed_free;

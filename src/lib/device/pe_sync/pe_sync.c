@@ -653,7 +653,10 @@ static int usdr_device_pe_sync_unregister_stream(device_t* dev, stream_handle_t*
 static int usdr_device_pe_sync_create(lldev_t dev, device_id_t devid)
 {
     int res;
-    struct dev_pe_sync *d = (struct dev_pe_sync *)malloc(sizeof(struct dev_pe_sync));
+    struct dev_pe_sync *d = (struct dev_pe_sync *)calloc(1, sizeof(struct dev_pe_sync));
+    if (d == NULL)
+        return -ENOMEM;
+
     res = usdr_device_base_create(&d->base, dev);
     if (res) {
         goto failed_free;

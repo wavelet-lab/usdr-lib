@@ -157,9 +157,14 @@ int device_fe_probe(device_t* base, const char* compat, const char* fename, unsi
     lldev_t dev = base->dev;
     unsigned i;
     int res;
-    dev_fe_t *dfe = (dev_fe_t*)malloc(sizeof(dev_fe_t));
+    dev_fe_t *dfe = (dev_fe_t*)calloc(1, sizeof(dev_fe_t));
     unsigned vfidx = 0;
     const char* hint = fename;
+
+    // The caller keeps *out whatever is returned
+    *out = NULL;
+    if (dfe == NULL)
+        return -ENOMEM;
 
     if (hint == NULL) {
         hint = getenv("USDR_FE_TYPE");
@@ -172,8 +177,6 @@ int device_fe_probe(device_t* base, const char* compat, const char* fename, unsi
     const unsigned gpiobase = 3;
     const unsigned uartbase = 54;
     const unsigned spiext_cfg = 58;
-
-    memset(dfe, 0, sizeof(dev_fe_t));
 
     usdr_core_info_t fe_gpio;
     usdr_core_info_t fe_uart;
@@ -227,7 +230,8 @@ int device_fe_probe(device_t* base, const char* compat, const char* fename, unsi
         }
 
         USDR_LOG("DEFE", USDR_LOG_WARNING, "No external FE was detected with `%s` hint and %s filter\n", hint, compat);
-        return -ENODEV;
+        res = -ENODEV;
+        goto failed;
     }
 
     dfe->type = (fe_type_t)i;
