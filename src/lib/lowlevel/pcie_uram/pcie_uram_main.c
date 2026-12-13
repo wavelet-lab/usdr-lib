@@ -518,7 +518,7 @@ int pcie_uram_stream_deinitialize(lldev_t dev, subdev_t subdev, stream_t channel
     struct pcie_uram_dev* d = (struct pcie_uram_dev*)dev;
     int res;
 
-    if (channel > DBMAX_SRX + DBMAX_STX)
+    if (channel >= SIZEOF_ARRAY(d->scache))
         return -EINVAL;
     sc = &d->scache[channel];
     if (sc->cfg_totbuf == 0)
@@ -550,11 +550,12 @@ int pcie_uram_dma_wait_or_alloc(struct pcie_uram_dev* d, bool rx, stream_t chann
 {
     int res;
     unsigned long ctl_param = ((timeout) << 8) | channel;
-    struct stream_cache_data* sc = &d->scache[channel];
+    struct stream_cache_data* sc;
     void* addr;
 
-    if (channel > DBMAX_SRX + DBMAX_STX)
+    if (channel >= SIZEOF_ARRAY(d->scache))
         return -EINVAL;
+    sc = &d->scache[channel];
     if (sc->cfg_totbuf == 0)
         return -EINVAL;
 
@@ -653,7 +654,7 @@ int pcie_uram_recv_dma_release(lldev_t dev, subdev_t subdev, stream_t channel, v
     int res;
     struct pcie_uram_dev* d = (struct pcie_uram_dev*)dev;
 
-    if (channel > DBMAX_SRX + DBMAX_STX)
+    if (channel >= SIZEOF_ARRAY(d->scache))
         return -EINVAL;
 
     // TODO: don't call ioctl() on mmaped cache coherent interface
@@ -681,10 +682,11 @@ static
 int pcie_uram_send_dma_commit(lldev_t dev, subdev_t subdev, stream_t channel, void* buffer, unsigned sz, const void* oob_ptr, unsigned oob_size)
 {
     struct pcie_uram_dev* d = (struct pcie_uram_dev*)dev;
-    struct stream_cache_data* sc = &d->scache[channel];
+    struct stream_cache_data* sc;
 
-    if (channel > DBMAX_SRX + DBMAX_STX)
+    if (channel >= SIZEOF_ARRAY(d->scache))
         return -EINVAL;
+    sc = &d->scache[channel];
 
     if (sc->cfg_bufsize < sz) {
         USDR_LL_LOG(dev, "PCIE", USDR_LOG_CRITICAL_WARNING, "Stream was configured with %d DMA buffer but tried to write %d!\n",
