@@ -1414,8 +1414,8 @@ int lms7002m_trf_path(lms7002m_state_t* m,lms7002m_trf_path_t path, lms7002m_trf
         m->trf[i].path = path;
     }
 
-    SET_LMS7002M_SXX_0X0124_EN_DIR_TRF(m->reg_en_dir[0], m->rfe[0].en || m->rfe[1].en);
-    SET_LMS7002M_SXX_0X0124_EN_DIR_TRF(m->reg_en_dir[1], m->rfe[1].en);
+    SET_LMS7002M_SXX_0X0124_EN_DIR_TRF(m->reg_en_dir[0], m->trf[0].en || m->trf[1].en);
+    SET_LMS7002M_SXX_0X0124_EN_DIR_TRF(m->reg_en_dir[1], m->trf[1].en);
 
     uint32_t regs[2 * 4 + 2], j = 0;
     for (unsigned i = 0; i < 2; i++) {
@@ -1494,7 +1494,7 @@ int lms7002m_trf_gain(lms7002m_state_t* m, lms7002m_trf_gain_t gt, int gainx10, 
     for (unsigned i = 0; i < 2; i++) {
         uint16_t mac = m->reg_mac;
         unsigned lb_loss = m->trf[i].lb ? m->trf[i].lbloss : LB_LOSS_24;
-        unsigned main_gain = m->trf[i].lb ? m->trf[i].gain : m->trf[i].gain;
+        unsigned main_gain = m->trf[i].gain;
         SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
         regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
         regs[j++] = MAKE_LMS7002M_TRF_0x0101(
