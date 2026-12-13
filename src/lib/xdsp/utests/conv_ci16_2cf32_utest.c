@@ -130,6 +130,60 @@ START_TEST(conv_ci16_2cf32_check_simd)
 END_TEST
 
 
+// Sizes that are not a whole number of SIMD blocks, and input that is not
+// aligned for them: each implementation has to give what the generic one gives
+// and must not write past the samples it was given room for
+START_TEST(conv_ci16_2cf32_check_sizes)
+{
+    static const unsigned shifts[] = { 0, 8 }; // bytes from the aligned start of in[]
+    const unsigned max_bzin = 1024;
+    const unsigned guard = 64;
+    void** pout = (void**)out;
+
+    fprintf(stderr,"\n**** Check SIMD implementations, all sizes up to %u bytes ***\n", max_bzin);
+
+    for (unsigned s = 0; s < sizeof(shifts) / sizeof(shifts[0]); s++)
+    {
+        const void* pin = (const void*)((const char*)in + shifts[s]);
+
+        for (unsigned bzin = 0; bzin <= max_bzin; bzin += 8)
+        {
+            // one output gets half of the samples, 4 bytes for each 2 bytes of input
+            const unsigned bzout = bzin * 2;
+            generic_opts_t opt = max_opt;
+            last_fn_name = NULL;
+
+            (*get_fn(OPT_GENERIC, 0))(&pin, bzin, pout, bzout);
+            memcpy(out1_etalon, out[0], bzout / 2);
+            memcpy(out2_etalon, out[1], bzout / 2);
+
+            while(opt != OPT_GENERIC)
+            {
+                conv_function_t fn = get_fn(opt--, 0);
+                if(fn)
+                {
+                    memset(out[0], 0xa5, bzout / 2 + guard);
+                    memset(out[1], 0xa5, bzout / 2 + guard);
+                    (*fn)(&pin, bzin, pout, bzout);
+
+                    int res = memcmp(out[0], out1_etalon, bzout / 2) || memcmp(out[1], out2_etalon, bzout / 2);
+                    for (unsigned k = 0; k < guard; k++)
+                    {
+                        res = res || ((const uint8_t*)out[0])[bzout / 2 + k] != 0xa5
+                                  || ((const uint8_t*)out[1])[bzout / 2 + k] != 0xa5;
+                    }
+                    if (res)
+                        fprintf(stderr, "%-20s\tFAILED for %u bytes, input shifted by %u\n", last_fn_name, bzin, shifts[s]);
+                    ck_assert_int_eq( res, 0 );
+                }
+            }
+        }
+    }
+    fprintf(stderr,"\tOK!\n");
+}
+END_TEST
+
+
 START_TEST(conv_ci16_2cf32_speed)
 {
     generic_opts_t opt = max_opt;
@@ -170,6 +224,7 @@ Suite * conv_ci16_2cf32_suite(void)
     Suite* s = suite_create("conv_ci16_2cf32");
 
     ADD_REGRESS_TEST(s, conv_ci16_2cf32_check_simd);
+    ADD_REGRESS_TEST(s, conv_ci16_2cf32_check_sizes);
     ADD_PERF_LOOP_TEST(s, conv_ci16_2cf32_speed, 60, 0, 3);
 
     return s;
