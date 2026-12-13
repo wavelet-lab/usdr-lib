@@ -1205,9 +1205,15 @@ int lms7002m_xxtsp_gen(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, lms7002m_xxtsp
 
 int lms7002m_xxtsp_cmix(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t freq)
 {
-    uint16_t *dscpcfg = (tsp == LMS_RXTSP) ? m->reg_rxtsp_dscpcfg : m->reg_txtsp_dscpcfg;
-    _lms7002m_mask_field_set(m, dscpcfg, RXTSP_0X040C_CMIX_BYP_OFF, RXTSP_0X040C_CMIX_BYP_MSK, freq == 0 ? 1 : 0);
-    _lms7002m_mask_field_set(m, dscpcfg, RXTSP_0X040C_CMIX_SC_OFF, RXTSP_0X040C_CMIX_SC_MSK, freq < 0 ? 1 : 0);
+    // The two registers are laid out differently: CMIX_BYP is bit 7 in RXTSP 0x040C and bit 8 in TXTSP 0x0208,
+    // where bit 7 is ISINC_BYP
+    if (tsp == LMS_RXTSP) {
+        _lms7002m_mask_field_set(m, m->reg_rxtsp_dscpcfg, RXTSP_0X040C_CMIX_BYP_OFF, RXTSP_0X040C_CMIX_BYP_MSK, freq == 0 ? 1 : 0);
+        _lms7002m_mask_field_set(m, m->reg_rxtsp_dscpcfg, RXTSP_0X040C_CMIX_SC_OFF, RXTSP_0X040C_CMIX_SC_MSK, freq < 0 ? 1 : 0);
+    } else {
+        _lms7002m_mask_field_set(m, m->reg_txtsp_dscpcfg, TXTSP_0X0208_CMIX_BYP_OFF, TXTSP_0X0208_CMIX_BYP_MSK, freq == 0 ? 1 : 0);
+        _lms7002m_mask_field_set(m, m->reg_txtsp_dscpcfg, TXTSP_0X0208_CMIX_SC_OFF, TXTSP_0X0208_CMIX_SC_MSK, freq < 0 ? 1 : 0);
+    }
 
     if (freq < 0) {
         freq = -freq;
