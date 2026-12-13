@@ -775,10 +775,13 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t path, unsigned fr
         MAKE_LMS7002M_SXX_0x011F(3, 3, 6, 0, 0, 0, 0),
     };
 
+    // From here on the chip has the MAC of this PLL, while reg_mac keeps the
+    // selection the caller made: every exit below goes through mac_restore
+
      //Select only MAC if VCO was powered before
     res = lms7002m_spi_post(m, sxx_regs, pwr ? 1 : SIZEOF_ARRAY(sxx_regs));
     if (res)
-        return res;
+        goto mac_restore;
 
     if (!pwr) {
         // Wait for 1st start to settle LDOs & PLL
@@ -815,12 +818,12 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t path, unsigned fr
             lidx = i;
             res = _lms7002m_sxx_pll_vco_set(m, i == 3 ? fref / 2 : fref, vco);
             if (res)
-                return res;
+                goto mac_restore;
 
             m->temp = vcono[i];
             res = _lms7002m_vco_range(m, t > 1 ? &lms7002m_sxx_trim_vco_slow : &lms7002m_sxx_trim_vco, (unsigned)-1, &phi, &plo, sxxn, 2 * t);
             if (res != 0)
-                return res;
+                goto mac_restore;
 
             if (phi < plo)
                 continue;
@@ -850,7 +853,7 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t path, unsigned fr
                 //Restore previous PLL settings
                 res = _lms7002m_sxx_pll_vco_set(m, best_idx == 3 ? fref / 2 : fref, vco);
                 if (res) {
-                    return res;
+                    goto mac_restore;
                 }
             }
             pcap = vmid[best_idx];
@@ -864,7 +867,8 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t path, unsigned fr
 
     if (pcap == -1) {
         USDR_LOG("7002", USDR_LOG_INFO, "%s: Unable to tune to VCO=%u", sxxn, vco);
-        return -ERANGE;
+        res = -ERANGE;
+        goto mac_restore;
     }
 
     if (pvco_idx == 3) {
@@ -879,9 +883,22 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t path, unsigned fr
     };
     res = lms7002m_spi_post(m, sxx_fin_regs, SIZEOF_ARRAY(sxx_fin_regs));
     if (res)
-        return res;
+        goto mac_restore;
 
     return 0;
+
+mac_restore:
+    // Put the chip back to the MAC in reg_mac. Left as it is, the next
+    // lms7002m_mac_set() to that selection would be skipped as already done,
+    // and the registers written after it would go to this PLL's channel.
+    // The error of the tune is what the caller gets
+    {
+        uint32_t mac_regs[] = {
+            MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac),
+        };
+        lms7002m_spi_post(m, mac_regs, SIZEOF_ARRAY(mac_regs));
+    }
+    return res;
 }
 
 
