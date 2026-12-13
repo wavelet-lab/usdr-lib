@@ -46,12 +46,13 @@ static
 const usdr_dev_param_constant_t s_params_m2_lm6_1_rev000[] = {
     { DNLL_SPI_COUNT, 1 },
     { DNLL_I2C_COUNT, 1 },
+    { DNLL_RFFE_COUNT, 1 },
     { DNLL_SRX_COUNT, 1 },
     { DNLL_STX_COUNT, 1 },
     { DNLL_RFE_COUNT, 1 },
     { DNLL_TFE_COUNT, 0 },
     { DNLL_IDX_REGSP_COUNT, 1 },
-    { DNLL_IRQ_COUNT, 8 }, //TODO fix segfault when int count < configured
+    { DNLL_IRQ_COUNT, 16 }, //TODO fix segfault when int count < configured
     { DNLL_BUCKET_COUNT, 1 },
     { DNLL_GPO_COUNT, 1 },
     { DNLL_GPI_COUNT, 1 },
@@ -65,6 +66,9 @@ const usdr_dev_param_constant_t s_params_m2_lm6_1_rev000[] = {
     { "/ll/i2c/0/core", USDR_MAKE_COREID(USDR_CS_BUS, USDR_BS_DI2C_SIMPLE) },
     { "/ll/i2c/0/base", M2PCI_REG_I2C },
     { "/ll/i2c/0/irq",  M2PCI_INT_I2C_0 },
+    { "/ll/rffe/0/core", USDR_MAKE_COREID(USDR_CS_BUS, USDR_BS_RFFE_SIMPLE) },
+    { "/ll/rffe/0/base", REG_RFFE },
+    { "/ll/rffe/0/irq",  M2PCI_INT_RFFE },
     { "/ll/qspi_flash/base", M2PCI_REG_QSPI_FLASH },
     // Indexed area map
     { "/ll/idx_regsp/0/base", M2PCI_REG_WR_BADDR },

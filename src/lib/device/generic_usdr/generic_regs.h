@@ -67,7 +67,9 @@ enum REGS_generic_usdr_r000 {
     REG_SPI_EXT_DATA    = 59,
 
     REG_SPI_I2C2_CFG    = 60,
-    REG_SPI_I2C2        = 61
+    REG_SPI_I2C2        = 61,
+
+    REG_RFFE            = 62,
 };
 
 // New register layout
@@ -84,6 +86,7 @@ enum INTS_generic {
     M2PCI_INT_I2C_0  = 6,
     M2PCI_INT_SPI_EXT= 7,
     M2PCI_INT_I2C_1  = 8,
+    M2PCI_INT_RFFE   = 9,
 };
 
 enum VIRT_BUS_ADDRS {
