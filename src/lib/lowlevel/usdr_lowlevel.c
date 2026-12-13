@@ -147,13 +147,19 @@ void usdrlog_ll_vout(lldev_t dev,
                      va_list list)
 {
     if (s_show_devname) {
+        // The device name comes from the connection string, so it is printed
+        // as an argument and never becomes part of a format string: the
+        // message is formatted on its own first
         char buf[8192];
-        int sz = snprintf(buf, sizeof(buf), "%s: %s", lowlevel_get_devname(dev), fmt);
-        if (sz < 0) {
-            buf[8192 - 1] = 0;
+
+        if (((loglevel > USDR_LOG_TRACE) ? USDR_LOG_TRACE : loglevel) > usdrlog_getlevel(subsystem))
+            return;
+
+        if (vsnprintf(buf, sizeof(buf), fmt, list) < 0) {
+            buf[0] = 0;
         }
 
-        return usdrlog_vout(loglevel, subsystem, function, file, line, buf, list);
+        return usdrlog_out(loglevel, subsystem, function, file, line, "%s: %s", lowlevel_get_devname(dev), buf);
     }
 
     return usdrlog_vout(loglevel, subsystem, function, file, line, fmt, list);
