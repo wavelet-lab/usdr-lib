@@ -248,12 +248,19 @@ int _sfetrx4_stream_recv(stream_handle_t* str,
     return 0;
 }
 
-static int _extx_burstup(unsigned total_samples, unsigned brst_samples_max, unsigned* plgbrst)
+// The core takes 1, 2, 4 or 8 equal bursts in a transfer
+#define EXTX_MAX_BURSTS 8
+
+// Finds the smallest number of equal bursts, at most bursts_max, that carries
+// total_samples with no more than brst_samples_max in each
+static int _extx_burstup(unsigned total_samples, unsigned brst_samples_max, unsigned bursts_max, unsigned* plgbrst)
 {
     unsigned lgbursts = 0;
 
     for (unsigned bcnt; lgbursts < 4; lgbursts++) {
         bcnt = 1 << lgbursts;
+        if (bcnt > bursts_max)
+            break;
 
         if (((total_samples / bcnt) <= brst_samples_max) && (total_samples % bcnt == 0)) {
             *plgbrst = lgbursts;
@@ -362,26 +369,42 @@ int _sfetrx4_stream_send(stream_handle_t* str,
     unsigned lgbursts = 0;
     unsigned brst_align = stream->burst_align_bytes - 1;
     unsigned brst_samples = stream->pkt_symbs / stream->burst_count;
+    unsigned split_samples = 0;
 
     if (stream->type != USDR_ZCPY_TX)
         return -ENOTSUP;
+    if (brst_samples == 0)
+        return -EINVAL;
 
     if (stream->storage.srx4.cfg_fecore_id == CORE_EXFETX_DMA32_R0 || stream->storage.srx4.cfg_fecore_id == CORE_EXFETX_DMA32_R0_2 || stream->storage.srx4.cfg_fecore_id == CORE_EXFETX_DMA32_R0_8) {
-        res = _extx_burstup(samples, brst_samples, &lgbursts);
-        if (res)
-            return res;
+        // The transfer buffer holds the bursts the stream was created with and
+        // no more, whatever the number of samples asked for
+        res = _extx_burstup(samples, brst_samples, stream->burst_count, &lgbursts);
+        if (res) {
+            // Too many samples for one transfer, or not a whole number of
+            // bursts: send full transfers first, then what is left burst by burst
+            unsigned xfer_samples = brst_samples;
+            for (unsigned b = 2; b <= stream->burst_count && b <= EXTX_MAX_BURSTS; b <<= 1) {
+                xfer_samples = brst_samples * b;
+            }
 
-        samples /= (1 << lgbursts);
+            split_samples = (samples > xfer_samples) ? xfer_samples : brst_samples;
+        } else {
+            samples /= (1 << lgbursts);
+        }
+    } else if (brst_samples < samples) {
+        split_samples = brst_samples;
     }
 
-    if (brst_samples < samples) {
+    if (split_samples) {
         const char* nstreams[MAX_TX_LOGIC_CHANS];
-        unsigned host_off = stream->tf_size(brst_samples * stream->wire_bps / 8, true) / stream->channels;
+        // Host bytes of one block in each of the user buffers
+        unsigned host_off = stream->tf_size(stream->channels * split_samples * stream->wire_bps / 8, true) / stream->channels;
         assert(stream->channels <= SIZEOF_ARRAY(nstreams));
 
         memcpy(nstreams, stream_buffs, sizeof(void*) * stream->channels);
         do {
-            unsigned ns = (samples < brst_samples) ? samples : brst_samples;
+            unsigned ns = (samples < split_samples) ? samples : split_samples;
 
             res = _sfetrx4_stream_send(str, nstreams, ns, timestamp, timeout, ostat);
             if (res)
@@ -397,6 +420,14 @@ int _sfetrx4_stream_send(stream_handle_t* str,
         } while (samples > 0);
 
         return 0;
+    }
+
+    // The transfer buffer was asked for pkt_bytes, do not take one for more
+    uint32_t wire_bytes = stream->channels * samples * stream->wire_bps / 8;
+    if (((uint64_t)wire_bytes << lgbursts) > stream->pkt_bytes) {
+        USDR_LL_LOG(dev, "UDMS", USDR_LOG_ERROR, "Send of %d x %d bytes does not fit the %d bytes transfer buffer\n",
+                 1 << lgbursts, wire_bytes, stream->pkt_bytes);
+        return -EINVAL;
     }
 
     ops = lowlevel_get_ops(dev);
@@ -421,7 +452,6 @@ int _sfetrx4_stream_send(stream_handle_t* str,
         return res;
     }
 
-    uint32_t wire_bytes = stream->channels * samples * stream->wire_bps / 8;
     uint32_t host_bytes = stream->tf_size(wire_bytes, true);
     unsigned bursts = 1 << lgbursts;
 
@@ -1109,7 +1139,7 @@ static int initialize_stream_tx_32(device_t* device,
         if (fecfg->cfg_fecore_id == CORE_EXFETX_DMA32_R0 || fecfg->cfg_fecore_id == CORE_EXFETX_DMA32_R0_2 || fecfg->cfg_fecore_id == CORE_EXFETX_DMA32_R0_8) {
             unsigned max_burst_sps = 8 * max_mtu / sparams.bits_per_sym;
             unsigned lgbrst;
-            res = _extx_burstup(pktsyms, max_burst_sps, &lgbrst);
+            res = _extx_burstup(pktsyms, max_burst_sps, EXTX_MAX_BURSTS, &lgbrst);
             if (res) {
                 USDR_LL_LOG(dev, "DSTR", USDR_LOG_CRITICAL_WARNING, "TX Stream couldn't breakup %d bytes in bursts, maximum per burst is %d!\n",
                          sparams.block_size, max_mtu);
