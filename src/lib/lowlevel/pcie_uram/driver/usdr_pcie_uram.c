@@ -35,6 +35,7 @@
 
 #include "./pcie_uram_driver_if.h"
 #include "./si2c.c"
+#include "./rffe.c"
 #include "./spiext.h"
 #include "./device_cores.h"
 
@@ -103,7 +104,7 @@ static int pci_irq_vector(struct pci_dev *dev, unsigned int nr)
 
 
 // Change anytime when extra parameter or meaning is changed in pcie_uram_driver_if.h
-#define USDR_DRIVER_ABI_VERSION 3
+#define USDR_DRIVER_ABI_VERSION 4
 
 enum device_flags {
     DEV_VALID = 1,
@@ -719,11 +720,21 @@ static int usdr_device_initialie(struct usdr_dev *usdrdev)
     //Sanity check
     if ((usdrdev->dl.spi_cnt > MAX_SPI_COUNT) ||
             (usdrdev->dl.i2c_cnt > MAX_I2C_COUNT) ||
+            (usdrdev->dl.rffe_cnt > MAX_RFFE_COUNT) ||
             (usdrdev->dl.idx_regsp_cnt > MAX_INDEXED_SPACES) ||
             (usdrdev->dl.interrupt_count > MAX_INT))  {
 
         dev_err(&usdrdev->pdev->dev, "DEVINIT: Incorrect count values\n");
         return -EINVAL;
+    }
+
+    for (i = 0; i < usdrdev->dl.rffe_cnt; i++) {
+        irq = usdrdev->dl.rffe_int_number[i];
+        if (irq >= usdrdev->dl.interrupt_count) {
+            dev_err(&usdrdev->pdev->dev, "DEVINIT: RFFE%d asks for IRQ%d!\n",
+                    i, irq);
+            return -EINVAL;
+        }
     }
 
     mxsps = 0xffffff;
@@ -838,6 +849,22 @@ static int usdr_device_initialie(struct usdr_dev *usdrdev)
         //usdrdev->irq_param[irq] = &usdrdev->state_i2c[i];
     }
 
+    for (i = 0; i < usdrdev->dl.rffe_cnt; i++) {
+        irq = usdrdev->dl.rffe_int_number[i];
+
+        if (irq < directirqs) {
+            snprintf(&usdrdev->int_names[INTNAMES_MAX * irq], INTNAMES_MAX, "usdr%d_rffe%d", usdrdev->devno, i);
+            res = request_irq(pci_irq_vector(usdrdev->pdev, irq),
+                              usdr_pcie_irq_event, 0, &usdrdev->int_names[INTNAMES_MAX * irq], usdrdev);
+            if (res) {
+                dev_err(&usdrdev->pdev->dev, "DEVINIT: requested RFFE INT%d failed!\n", irq);
+                goto failed_cfg_ints;
+            }
+        }
+
+        usdrdev->irq_funcs[irq] = usdr_pcie_irq_event;
+    }
+
     //Initialize general event slots
     for (i = 0; i < usdrdev->dl.interrupt_count; i++) {
         if (usdrdev->irq_funcs[i] == NULL) {
@@ -865,16 +892,18 @@ static int usdr_device_initialie(struct usdr_dev *usdrdev)
     for (i = 0; i < usdrdev->dl.interrupt_count; i++) {
         usdr_reg_wr32(usdrdev,  usdrdev->dl.interrupt_base,  i | (i << 8) | (0 << 16) | (7 << 20));
     }
-    dev_notice(&usdrdev->pdev->dev, "Device initialized, spi buses %d, i2c buses %d, indexed %d, interrupts %d   %08x DMSK %08x\n",
+    dev_notice(&usdrdev->pdev->dev, "Device initialized, spi buses %d, i2c buses %d, rffe buses %d, indexed %d, interrupts %d   %08x DMSK %08x\n",
                usdrdev->dl.spi_cnt,
                usdrdev->dl.i2c_cnt,
+               usdrdev->dl.rffe_cnt,
                usdrdev->dl.idx_regsp_cnt,
                usdrdev->dl.interrupt_count, c, imsk);
 #else
 
-    dev_notice(&usdrdev->pdev->dev, "Device initialized, spi buses %d, i2c buses %d, indexed %d, bucket mode\n",
+    dev_notice(&usdrdev->pdev->dev, "Device initialized, spi buses %d, i2c buses %d, rffe buses %d, indexed %d, bucket mode\n",
                usdrdev->dl.spi_cnt,
                usdrdev->dl.i2c_cnt,
+               usdrdev->dl.rffe_cnt,
                usdrdev->dl.idx_regsp_cnt);
 
     //init_bucket(usdrdev);
@@ -1460,6 +1489,75 @@ static long usdrfd_ioctl(struct file *filp,
             si2c.rdb[3] = (si2c.rcnt > 3) ? (dout >> 24) : 0;
 
             if (copy_to_user(uptr + offsetof(struct pcie_driver_si2c, rdb), si2c.rdb, sizeof(si2c.rdb)))
+                return -EFAULT;
+        }
+
+        return 0;
+    }
+    case PCIE_DRIVER_RFFE_TRANSACT: {
+        struct pcie_driver_rffe rffe;
+        unsigned rffeinst, core, base, irq, cmd;
+
+        if (copy_from_user(&rffe, uptr, sizeof(rffe)))
+                return -EFAULT;
+
+        rffeinst = LSOP_RFFE_INSTANCE(rffe.addr);
+
+        if (rffeinst >= usdrdev->dl.rffe_cnt)
+            return -EINVAL;
+
+        core = usdrdev->dl.rffe_core[rffeinst];
+
+        if (core != RFFE_CORE_SIMPLE) {
+            dev_err(&usdrdev->pdev->dev, "RFFE[%d] core %d isn't supported, update driver!",
+                      rffeinst, core);
+            return -EINVAL;
+        }
+
+        base = usdrdev->dl.rffe_base[rffeinst];
+        irq = usdrdev->dl.rffe_int_number[rffeinst];
+
+        res = rffe_make_ctrl_reg(rffe.addr, rffe.wrb, rffe.wcnt, rffe.rcnt, &cmd);
+        if (res) {
+            return res;
+        }
+
+        if (rffe.rcnt > 0) {
+            // Drop the completion of a read nobody has waited for
+            atomic_set(&usdrdev->irq_ev_cnt[irq], 0);
+        }
+
+        usdr_reg_wr32(usdrdev, base, cmd);
+
+        DEBUG_DEV_OUT(&usdrdev->pdev->dev, "RFFE[%d.%d.%x.%02x] W:%d,R:%d,CMD:%08x\n",
+                      rffeinst, LSOP_RFFE_BUSNO(rffe.addr), LSOP_RFFE_SA(rffe.addr),
+                      LSOP_RFFE_ADDR(rffe.addr), rffe.wcnt, rffe.rcnt, cmd);
+
+        if (rffe.rcnt > 0) {
+            unsigned dout, cnt;
+
+            //Wait for completion
+            res = wait_event_interruptible_timeout(usdrdev->irq_ev_wq[irq],
+                                                   (cnt = atomic_xchg(&usdrdev->irq_ev_cnt[irq], 0)) != 0,
+                                                   HZ);
+            if (res == 0) {
+                return -ETIMEDOUT;
+            } else if (res < 0) {
+                return res;
+            }
+#ifdef OLD_IRQ
+            dout = usdr_reg_rd32(usdrdev, base);
+#else
+            dout = usdrdev->rb_ev_data[irq];
+#endif
+
+            // No slave or a parity error in the frame read
+            res = rffe_parse_rb_reg(dout, rffe.rdb);
+            if (res) {
+                return res;
+            }
+
+            if (copy_to_user(uptr + offsetof(struct pcie_driver_rffe, rdb), rffe.rdb, sizeof(rffe.rdb)))
                 return -EFAULT;
         }
 

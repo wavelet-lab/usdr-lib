@@ -22,6 +22,7 @@
 
 #define DN_BUS_SPI          "spi"
 #define DN_BUS_I2C          "i2c"
+#define DN_BUS_RFFE         "rffe"
 #define DN_IDX_REGSP        "idx_regsp"
 #define DN_SRX              "srx"
 #define DN_STX              "stx"
@@ -37,6 +38,7 @@
 
 #define DNLL_SPI_COUNT DNLLC(DN_BUS_SPI)
 #define DNLL_I2C_COUNT DNLLC(DN_BUS_I2C)
+#define DNLL_RFFE_COUNT DNLLC(DN_BUS_RFFE)
 #define DNLL_IDX_REGSP_COUNT DNLLC(DN_IDX_REGSP)
 #define DNLL_IRQ_COUNT DNLLC(DNP_IRQ)
 #define DNLL_SRX_COUNT DNLLC(DN_SRX)

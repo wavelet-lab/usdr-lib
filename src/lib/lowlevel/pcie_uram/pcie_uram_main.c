@@ -26,12 +26,14 @@
 #include "pcie_uram_driver_if.h"
 
 #include "../ipblks/si2c.h"
+#include "../ipblks/rffe.h"
 #include "../ipblks/spiext.h"
 #include "../ipblks/streams/sfe_tx_4.h"
 
 // ABI version should be synced with the driver
 // Since version 3:  check SPI/I2C core compatibility
-#define USDR_DRIVER_ABI_VERSION 3
+// Since version 4:  RFFE buses in the device layout, PCIE_DRIVER_RFFE_TRANSACT
+#define USDR_DRIVER_ABI_VERSION 4
 
 struct stream_cache_data {
     unsigned flags;
@@ -414,6 +416,41 @@ int pcie_uram_ls_op(lldev_t dev, subdev_t subdev,
         USDR_LL_LOG(dev, "PCIE", USDR_LOG_NOTE, "I2C%d.%d.%d:         => %s\n",
                  LSOP_I2C_INSTANCE(ls_op_addr), LSOP_I2C_BUSNO(ls_op_addr),
                  LSOP_I2C_ADDR(ls_op_addr), _dump_buffer(meminsz, pin));
+
+        return 0;
+    }
+    case USDR_LSOP_RFFE: {
+        struct pcie_driver_rffe iorffe;
+        iorffe.addr = ls_op_addr;
+        iorffe.wcnt = memoutsz;
+        iorffe.rcnt = meminsz;
+
+        // The driver does the same checks; the core takes one byte either way
+        if (memoutsz > sizeof(iorffe.wrb) || meminsz > sizeof(iorffe.rdb))
+            return -EINVAL;
+
+        memset(iorffe.wrb, 0, sizeof(iorffe.wrb));
+        memset(iorffe.rdb, 0, sizeof(iorffe.rdb));
+        if (memoutsz > 0) {
+            memcpy(iorffe.wrb, pout, memoutsz);
+        }
+
+        USDR_LL_LOG(dev, "PCIE", USDR_LOG_NOTE, "RFFE%d.%d.%x.%02x: W=%d R=%d OUT=%s\n",
+                 LSOP_RFFE_INSTANCE(ls_op_addr), LSOP_RFFE_BUSNO(ls_op_addr),
+                 LSOP_RFFE_SA(ls_op_addr), LSOP_RFFE_ADDR(ls_op_addr),
+                 iorffe.wcnt, iorffe.rcnt, _dump_buffer(memoutsz, pout));
+
+        res = ioctl(d->fd, PCIE_DRIVER_RFFE_TRANSACT, &iorffe);
+        if (res)
+            return -errno;
+
+        if (meminsz > 0) {
+            memcpy(pin, iorffe.rdb, meminsz);
+        }
+
+        USDR_LL_LOG(dev, "PCIE", USDR_LOG_NOTE, "RFFE%d.%d.%x.%02x:         => %s\n",
+                 LSOP_RFFE_INSTANCE(ls_op_addr), LSOP_RFFE_BUSNO(ls_op_addr),
+                 LSOP_RFFE_SA(ls_op_addr), LSOP_RFFE_ADDR(ls_op_addr), _dump_buffer(meminsz, pin));
 
         return 0;
     }
@@ -997,10 +1034,12 @@ int pcie_uram_plugin_create(unsigned pcount, const char** devparam, const char**
 
     dl.spi_cnt = dev->db.spi_count;
     dl.i2c_cnt = dev->db.i2c_count;
+    dl.rffe_cnt = dev->db.rffe_count;
     dl.idx_regsp_cnt = dev->db.idx_regsps;
     dl.streams_count = dev->db.srx_count + dev->db.stx_count;
     if ((dl.spi_cnt > MAX_SPI_COUNT) ||
             (dl.i2c_cnt > MAX_I2C_COUNT) ||
+            (dl.rffe_cnt > MAX_RFFE_COUNT) ||
             (dl.idx_regsp_cnt > MAX_INDEXED_SPACES) ||
             (dl.streams_count > MAX_STREAM_COUNT)) {
         err = -ENOSPC;
@@ -1018,6 +1057,8 @@ int pcie_uram_plugin_create(unsigned pcount, const char** devparam, const char**
     memcpy(dl.i2c_base, dev->db.i2c_base, sizeof(dl.i2c_base));
     memcpy(dl.spi_core, dev->db.spi_core, sizeof(dl.spi_core));
     memcpy(dl.i2c_core, dev->db.i2c_core, sizeof(dl.i2c_core));
+    memcpy(dl.rffe_base, dev->db.rffe_base, sizeof(dl.rffe_base));
+    memcpy(dl.rffe_core, dev->db.rffe_core, sizeof(dl.rffe_core));
 
     memcpy(dl.stream_cnf_base, dev->db.srx_base, dev->db.srx_count * sizeof(dl.stream_cnf_base[0]));
     memcpy(dl.stream_cnf_base + dev->db.srx_count, dev->db.stx_base, dev->db.stx_count * sizeof(dl.stream_cnf_base[0]));
@@ -1048,6 +1089,7 @@ int pcie_uram_plugin_create(unsigned pcount, const char** devparam, const char**
     } bii[] = {
     { DNLLFP_IRQ(DN_BUS_SPI, "%d"), dl.spi_int_number, dl.spi_cnt },
     { DNLLFP_IRQ(DN_BUS_I2C, "%d"), dl.i2c_int_number, dl.i2c_cnt },
+    { DNLLFP_IRQ(DN_BUS_RFFE, "%d"), dl.rffe_int_number, dl.rffe_cnt },
     { DNLLFP_IRQ(DN_SRX, "%d"), dl.stream_int_number, dev->db.srx_count },
     { DNLLFP_IRQ(DN_STX, "%d"), dl.stream_int_number + dev->db.srx_count, dev->db.stx_count },
     { DNLLFP_NAME(DN_SRX, "%d", DNP_DMACAP), dl.stream_cap, dev->db.srx_count },

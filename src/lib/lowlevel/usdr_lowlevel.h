@@ -12,7 +12,7 @@
  * (USB bulk/control, PCIe kernel driver, FT601, Verilator bridge, WebUSB).
  * It offers two services to the layers above through ::lowlevel_ops:
  * - @b low-speed operations (lowlevel_ops::ls_op): synchronous register,
- *   SPI, I2C, DRP and GPIO transactions used for configuration;
+ *   SPI, I2C, DRP, GPIO and RFFE transactions used for configuration;
  * - @b streams: high-rate sample transfer, either zero-copy through
  *   transport owned DMA buffers (recv_dma_* / send_dma_*) or through caller
  *   buffers (recv_buf / send_buf).
@@ -49,6 +49,10 @@ enum lowlevel_ls_ops {
 
     USDR_LSOP_GPI = 5, //Internal GPI port / Read Only
     USDR_LSOP_GPO = 6, //Internal GPO port / Write Only
+
+    USDR_LSOP_RFFE = 7, // MIPI RFFE register read or write of one byte.
+                        // Address format [8 bit instance_no][4 bit bus_no][4 bit slave address][16 bit register],
+                        // see MAKE_LSOP_RFFE_ADDR() in ipblks/rffe.h
 
     USDR_LSOP_CUSTOM_CMD = 65536, //Custom commands
 };
@@ -210,7 +214,7 @@ const char* lowlevel_get_devname(lldev_t dev);
 /** @brief 16-byte board identifier, or @c NULL if the transport has none. */
 const uint8_t* lowlevel_get_uuid(lldev_t dev);
 
-/** @name Register, SPI, DRP and GPIO helpers
+/** @name Register, SPI, DRP, GPIO and RFFE helpers
  *  Thin typed wrappers around lowlevel_ops::ls_op.
  *  @{ */
 
@@ -282,6 +286,18 @@ static inline int lowlevel_gpo_wr8(lldev_t dev, subdev_t subdev, unsigned addr, 
 
 static inline int lowlevel_gpi_rd32(lldev_t dev, subdev_t subdev, unsigned addr, uint32_t *pout) {
     return lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_GPI, addr, 4, pout, 0, NULL);
+}
+
+static inline int lowlevel_rffe_wr8(lldev_t dev, subdev_t subdev,
+                                    lsopaddr_t ls_op_addr, uint8_t out) {
+    return lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_RFFE, ls_op_addr,
+                                        0, NULL, 1, &out);
+}
+
+static inline int lowlevel_rffe_rd8(lldev_t dev, subdev_t subdev,
+                                    lsopaddr_t ls_op_addr, uint8_t *pout) {
+    return lowlevel_get_ops(dev)->ls_op(dev, subdev, USDR_LSOP_RFFE, ls_op_addr,
+                                        1, pout, 0, NULL);
 }
 
 /** @} */

@@ -15,6 +15,7 @@ Suite * lmk05318_solver_suite(void);
 Suite * lmx2820_solver_suite(void);
 Suite * lmx1214_solver_suite(void);
 Suite * lmx1204_solver_suite(void);
+Suite * rffe_suite(void);
 
 int main(int argc, char** argv)
 {
@@ -38,6 +39,7 @@ int main(int argc, char** argv)
     srunner_add_suite(sr, lmx1204_solver_suite());
 */
     sr = srunner_create(lmk05318_solver_suite());
+    srunner_add_suite(sr, rffe_suite());
 
     srunner_set_fork_status (sr, CK_NOFORK);
 

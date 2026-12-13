@@ -1,5 +1,6 @@
 #include "usb_uram_generic.h"
 #include "../ipblks/si2c.h"
+#include "../ipblks/rffe.h"
 #include "../ipblks/spiext.h"
 
 #include <string.h>
@@ -243,6 +244,42 @@ int usb_uram_ls_op(lldev_t dev, subdev_t subdev,
         }
         return 0;
     }
+    case USDR_LSOP_RFFE: {
+        uint32_t rffecmd, data = 0;
+        uint8_t instance_no = LSOP_RFFE_INSTANCE(ls_op_addr);
+
+        if (instance_no >= pdb->rffe_count)
+            return -EINVAL;
+        if (pdb->rffe_core[instance_no] != RFFE_CORE_SIMPLE)
+            return -EINVAL;
+
+        res = rffe_make_ctrl_reg(ls_op_addr, (const uint8_t*)pout, memoutsz, meminsz, &rffecmd);
+        if (res)
+            return res;
+
+        USDR_LOG(USBG_LOG_TAG, USDR_LOG_DEBUG, "%s: RFFE[%d.%d.%x.%02x] CMD %08x\n",
+                 lowlevel_get_devname(dev), instance_no, LSOP_RFFE_BUSNO(ls_op_addr),
+                 LSOP_RFFE_SA(ls_op_addr), LSOP_RFFE_ADDR(ls_op_addr), rffecmd);
+
+        res = usb_uram_reg_out(dev, pdb->rffe_base[instance_no], rffecmd);
+        if (res)
+            return res;
+
+        if (meminsz > 0) {
+            res = usb_uram_read_wait(dev, ls_op, instance_no, 4, &data);
+            if (res)
+                return res;
+
+            res = rffe_parse_rb_reg(data, (uint8_t*)pin);
+            if (res) {
+                USDR_LOG(USBG_LOG_TAG, USDR_LOG_NOTE, "%s: RFFE[%d.%d.%x.%02x] read failed: no slave or parity error (%08x)\n",
+                         lowlevel_get_devname(dev), instance_no, LSOP_RFFE_BUSNO(ls_op_addr),
+                         LSOP_RFFE_SA(ls_op_addr), LSOP_RFFE_ADDR(ls_op_addr), data);
+                return res;
+            }
+        }
+        return 0;
+    }
     case USDR_LSOP_DRP: {
         return device_bus_drp_generic_op(dev, subdev, pdb, ls_op_addr, meminsz, pin, memoutsz, pout);
     }
@@ -275,6 +312,11 @@ int usb_uram_read_wait(lldev_t dev, unsigned lsop, lsopaddr_t ls_op_addr, size_t
         int_number = gen->i2c_int_number[ls_op_addr];
         reg = gen->db.i2c_base[ls_op_addr];
         busname = "I2C";
+        break;
+    case USDR_LSOP_RFFE:
+        int_number = gen->rffe_int_number[ls_op_addr];
+        reg = gen->db.rffe_base[ls_op_addr];
+        busname = "RFFE";
         break;
     default:
         return -EOPNOTSUPP;
@@ -322,6 +364,7 @@ int usb_uram_generic_create_and_init(lldev_t dev, unsigned pcount, const char** 
     } bii[] = {
                { DNLLFP_IRQ(DN_BUS_SPI, "%d"), gen->spi_int_number, pdb->spi_count },
                { DNLLFP_IRQ(DN_BUS_I2C, "%d"), gen->i2c_int_number, pdb->i2c_count },
+               { DNLLFP_IRQ(DN_BUS_RFFE, "%d"), gen->rffe_int_number, pdb->rffe_count },
                //{ DNLLFP_IRQ(DN_SRX, "%d"), dl.stream_int_number, dev->db.srx_count },
                //{ DNLLFP_IRQ(DN_STX, "%d"), dl.stream_int_number + dev->db.srx_count, dev->db.stx_count },
                //{ DNLLFP_NAME(DN_SRX, "%d", DNP_DMACAP), dl.stream_cap, dev->db.srx_count },
