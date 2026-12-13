@@ -1158,6 +1158,8 @@ int xsdr_check_tx_quality(xsdr_dev_t* d, unsigned chmsk, unsigned period, float*
     float avg_i_a, avg_q_a, avg_i_b, avg_q_b;
 
     res = res ? res : xsdr_capture_rxiq(d, cha, chb);
+    if (res)
+        return res;
 
     convert_dump12_to_cfloat(cha, fcha, CAPTURE_SIZE);
     convert_dump12_to_cfloat(chb, fchb, CAPTURE_SIZE);
@@ -1168,8 +1170,10 @@ int xsdr_check_tx_quality(xsdr_dev_t* d, unsigned chmsk, unsigned period, float*
     calculate_mean_s_std(fcha, CAPTURE_SIZE, &a_amp, &a_div);
     calculate_mean_s_std(fchb, CAPTURE_SIZE, &b_amp, &b_div);
 
-    cal_find_best_fit(fcha, CAPTURE_SIZE, a_amp, period, &mse_min_a, &phase_a);
-    cal_find_best_fit(fchb, CAPTURE_SIZE, b_amp, period, &mse_min_b, &phase_b);
+    res = res ? res : cal_find_best_fit(fcha, CAPTURE_SIZE, a_amp, period, &mse_min_a, &phase_a);
+    res = res ? res : cal_find_best_fit(fchb, CAPTURE_SIZE, b_amp, period, &mse_min_b, &phase_b);
+    if (res)
+        return res;
 
     float d_i_a = cal_max_amp_error(fcha, CAPTURE_SIZE, a_amp, period, phase_a);
     float d_i_b = cal_max_amp_error(fchb, CAPTURE_SIZE, b_amp, period, phase_b);

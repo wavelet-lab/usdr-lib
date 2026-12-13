@@ -3,6 +3,7 @@
 
 #include "opt_func.h"
 #include <limits.h>
+#include <errno.h>
 #include <usdr_logging.h>
 #include <stdio.h>
 
@@ -61,20 +62,29 @@ int find_golden_min(int start, int stop, void* param, evaluate_fn_t fn, int* px,
 
 int find_iterate_min(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pv, int exparam)
 {
-    int delta = (start > stop) ? (-1 - exparam): (1 + exparam);
-    int i, res;
+    // exparam is the number of points to skip between two evaluations
+    if (exparam < 0)
+        return -EINVAL;
+
+    // In 64 bits, so that neither the step nor the last increment can overflow
+    const int64_t step = (int64_t)exparam + 1;
+    const int64_t delta = (start > stop) ? -step : step;
+    int64_t i;
+    int res;
     int ev;
     int best = INT_MAX;
-    int best_i = -1;
+    int best_i = start;
 
-    for (i = start; i < stop; i = i + delta) {
-        res = fn(param, i, &ev);
+    // Both ends belong to the range and start is always evaluated, so there is
+    // always a point to return
+    for (i = start; (delta > 0) ? (i <= stop) : (i >= stop); i += delta) {
+        res = fn(param, (int)i, &ev);
         if (res)
             return res;
 
         if (ev < best) {
             best = ev;
-            best_i = i;
+            best_i = (int)i;
         }
     }
 
