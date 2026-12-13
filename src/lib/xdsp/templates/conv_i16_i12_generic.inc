@@ -13,9 +13,9 @@ for (; i >= 4; i -= 4) {
 
 if(i >= 2)
 {
-    wu_i16b_t c = {*indata};
+    wu_i16b_t c = {(int16_t)((uint16_t)(*indata) >> 4)};
 
     *(outdata++) = c.b[0];
-    *(outdata++) = c.b[1] >> 4;
+    *(outdata++) = c.b[1];
     i -= 2;
 }
