@@ -209,11 +209,53 @@ START_TEST(filter_check)
 }
 END_TEST
 
+// What filter_data_alloc() takes and what it refuses
+START_TEST(filter_check_alloc)
+{
+    static const struct { unsigned flags, blocksz, param; int ok; } shapes[] = {
+        // decimating, real: a whole number of steps of 2^param
+        { 0, 1024, 0, 1 }, { 0, 1024, 2, 1 }, { 0, 1021, 0, 1 }, { 0, 8, 3, 1 },
+        { 0, 1022, 2, 0 }, { 0, 1021, 1, 0 }, { 0, 4, 3, 0 },
+        // decimating, complex: whole I/Q pairs, a step is 2 * 2^param values
+        { FDAF_INTERLEAVE, 1024, 0, 1 }, { FDAF_INTERLEAVE, 1024, 3, 1 }, { FDAF_INTERLEAVE, 16, 3, 1 },
+        { FDAF_INTERLEAVE, 1023, 0, 0 }, { FDAF_INTERLEAVE, 1016, 3, 0 }, { FDAF_INTERLEAVE, 8, 3, 0 },
+        // a shift the kernels cannot step by
+        { 0, 0, 29, 1 }, { 0, 0, 30, 0 }, { 0, 0, 32, 0 }, { FDAF_INTERLEAVE, 0, 40, 0 },
+        // interpolating: any block, whole I/Q pairs if complex, a factor of 1 or more
+        { FDAF_INTERPOLATE, 255, 8, 1 }, { FDAF_INTERPOLATE, 255, 3, 1 }, { FDAF_INTERPOLATE, 256, 0, 0 },
+        { FDAF_INTERPOLATE | FDAF_INTERLEAVE, 510, 8, 1 }, { FDAF_INTERPOLATE | FDAF_INTERLEAVE, 511, 8, 0 },
+        { FDAF_INTERPOLATE | FDAF_INTERLEAVE, 510, 0, 0 },
+        // not supported
+        { FDAF_SEPARATED, 1024, 0, 0 },
+    };
+    static const int16_t taps[33] = { 1, 2, 3 };
+    unsigned failures = 0;
+
+    fprintf(stderr, "\n**** Check what filter_data_alloc() refuses ***\n");
+
+    for (unsigned k = 0; k < sizeof(shapes) / sizeof(shapes[0]); k++)
+    {
+        filter_data_t* f = filter_data_alloc(shapes[k].blocksz, taps, 33, shapes[k].param, shapes[k].flags);
+        if ((f != NULL) != (shapes[k].ok != 0)) {
+            fprintf(stderr, "\tFAILED: flags=%u block=%u param=%u was %s\n",
+                    shapes[k].flags, shapes[k].blocksz, shapes[k].param, f ? "accepted" : "refused");
+            failures++;
+        }
+        if (f)
+            filter_data_free(f);
+    }
+    if (!failures)
+        fprintf(stderr, "\tOK!\n");
+    ck_assert_int_eq( failures, 0 );
+}
+END_TEST
+
 Suite * filter_suite(void)
 {
     Suite* s = suite_create("filter");
 
     ADD_REGRESS_TEST(s, filter_check);
+    ADD_REGRESS_TEST(s, filter_check_alloc);
 
     return s;
 }

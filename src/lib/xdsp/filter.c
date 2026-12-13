@@ -40,10 +40,22 @@ filter_data_t* filter_data_alloc(unsigned origblksz,
     if (flags & FDAF_SEPARATED)
         return NULL;
 
+    // A block is processed on its own, from its first sample. It has to hold
+    // whole I/Q pairs, and for a decimator a whole number of steps of
+    // 2^decim_inter samples: otherwise the decimation phase would start again
+    // at every block and the outputs of two blocks would not join up
+    const unsigned frame = (flags & FDAF_INTERLEAVE) ? 2 : 1;
+    if (flags & FDAF_INTERPOLATE) {
+        if (decim_inter == 0 || (origblksz % frame) != 0)
+            return NULL;
+    } else {
+        // The kernels compute the step as an int
+        if (decim_inter > 29 || (origblksz % (frame << decim_inter)) != 0)
+            return NULL;
+    }
+
     // An interpolator keeps its taps as decim_inter phases of ftaps taps each;
     // that is more than filer_taps when filer_taps is not a multiple of it
-    if ((flags & FDAF_INTERPOLATE) && decim_inter == 0)
-        return NULL;
     const unsigned phase_taps = (flags & FDAF_INTERPOLATE) ? (filer_taps + decim_inter - 1) / decim_inter : filer_taps;
     const unsigned stored_taps = (flags & FDAF_INTERPOLATE) ? phase_taps * decim_inter : filer_taps;
 
