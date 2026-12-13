@@ -357,6 +357,8 @@ int lms6002d_tune_pll_stat(lms6002d_state_t* obj, bool tx, unsigned freq, bool m
     res = lms6002d_find_vcocap(obj, tx, &hi, &lo);
     if (res)
         return res;
+    if (lo > hi)
+        return -ENOLCK;
 
     // We set cahed values, no need to do VCO calibration
     if (!mkstat)
