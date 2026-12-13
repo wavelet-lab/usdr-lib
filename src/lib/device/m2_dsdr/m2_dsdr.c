@@ -2858,7 +2858,7 @@ int usdr_device_m2_dsdr_unregister_stream(device_t* dev, stream_handle_t* stream
 
     if (stream == d->rx) {
         d->rx = NULL;
-        d->hw_enabled_tx = 0;
+        d->hw_enabled_rx = 0;
         d->rx_activated = false;
 
         if (dev_m2_dsdr_has_hiper(d)) {
@@ -2871,7 +2871,7 @@ int usdr_device_m2_dsdr_unregister_stream(device_t* dev, stream_handle_t* stream
         afe_update_chan_pwr(d);
     } else if (stream == d->tx) {
         d->tx = NULL;
-        d->hw_enabled_rx = 0;
+        d->hw_enabled_tx = 0;
         d->tx_activated = false;
 
         if (dev_m2_dsdr_has_hiper(d)) {
@@ -2885,6 +2885,10 @@ int usdr_device_m2_dsdr_unregister_stream(device_t* dev, stream_handle_t* stream
     } else {
         return -EINVAL;
     }
+
+    // The front end and the AFE channels of this direction are off: stop the
+    // stream and release it, as nothing else does
+    res = res ? res : stream->ops->destroy(stream);
 
     dev_m2_dsdr_afe_health_get(dev, NULL, NULL);
     return res;
