@@ -208,7 +208,6 @@ int usdr_dmd_create_string(const char* connection_string, pdm_dev_t* odev)
 
             max_cpu = atoi(par.value[k]);
             USDR_LOG("DSTR", USDR_LOG_WARNING, "Limiting CPU feature to %d\n", max_cpu);
-            break;
         } else if (strcmp(par.params[k], "bus") == 0) {
             if (_usdr_dmd_require_value(&par, k))
                 return -EINVAL;
