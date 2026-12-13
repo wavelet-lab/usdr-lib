@@ -1466,31 +1466,6 @@ static inline uint8_t lmk05318_decode_fmt(unsigned f)
     return OUT_OPTS_Disabled;
 }
 
-int lmk05318_disable_port(lmk05318_state_t* d, unsigned port)
-{
-    uint16_t regno;
-    switch(port)
-    {
-    case 0: regno = OUTCTL_0; break;
-    case 1: regno = OUTCTL_1; break;
-    case 2: regno = OUTCTL_2; break;
-    case 3: regno = OUTCTL_3; break;
-    case 4: regno = OUTCTL_4; break;
-    case 5: regno = OUTCTL_5; break;
-    case 6: regno = OUTCTL_6; break;
-    case 7: regno = OUTCTL_7; break;
-    default:
-        return -EINVAL;
-    }
-
-    uint8_t regval;
-    int res = lmk05318_reg_rd(d, regno, &regval);
-    if(res)
-        return res;
-
-    return lmk05318_reg_wr(d, regno, regval & ~OUT0_FMT_MSK);
-}
-
 int lmk05318_enable_port(lmk05318_state_t* d, unsigned port, unsigned fmt)
 {
     uint16_t regno;
@@ -1515,7 +1490,13 @@ int lmk05318_enable_port(lmk05318_state_t* d, unsigned port, unsigned fmt)
     if(res)
         return res;
 
-    return lmk05318_reg_wr(d, regno, regval | ((ot << OUT0_FMT_OFF) & OUT0_FMT_MSK));
+    const uint8_t newval = (regval & ~OUT0_FMT_MSK) | ((ot << OUT0_FMT_OFF) & OUT0_FMT_MSK);
+    return lmk05318_reg_wr(d, regno, newval);
+}
+
+int lmk05318_disable_port(lmk05318_state_t* d, unsigned port)
+{
+    return lmk05318_enable_port(d, port, OUT_OFF);
 }
 
 
