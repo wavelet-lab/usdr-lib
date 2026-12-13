@@ -38,7 +38,7 @@ static inline void opt_u64_set_null(opt_u64_t* p)
     p->value = 0;
 }
 
-static inline void opt_u64_set_val(opt_u64_t* p, unsigned val)
+static inline void opt_u64_set_val(opt_u64_t* p, uint64_t val)
 {
     p->set = true;
     p->value = val;
