@@ -8,8 +8,6 @@
 
 #define LMS7_BUS_ADDR 0
 
-#define ABS(x) (((x) > 0) ? (x) : -(x))
-
 // TODO: Rename these magic constants
 enum limesdr_fpga_registers {
     // Direct clocking
@@ -301,23 +299,26 @@ int limesdr_detect_refclk(limesdr_dev_t *d, unsigned fx3Clk, unsigned *fref)
     if (res)
         return res;
 
-    unsigned count = (uint64_t)est * fx3Clk / fx3Cnt; // Estimate ref clock based on FX3 Clock
-    unsigned i = 0;
-    unsigned delta = 100e6;
+    uint64_t count = (uint64_t)est * fx3Clk / fx3Cnt; // Estimate ref clock based on FX3 Clock
+    uint64_t delta = UINT64_MAX;
+    unsigned best = 0;
 
-    while (i < sizeof(clkTbl) / sizeof(*clkTbl)) {
-        if (delta < ABS(count - clkTbl[i]))
-            break;
-        else
-            delta = ABS(count - clkTbl[i++]);
+    // Nearest table entry. The estimate may be on either side of the nominal
+    // value and everything here is unsigned: subtract the smaller from the larger
+    for (unsigned i = 0; i < SIZEOF_ARRAY(clkTbl); i++) {
+        uint64_t diff = (count > clkTbl[i]) ? count - clkTbl[i] : clkTbl[i] - count;
+        if (diff < delta) {
+            delta = diff;
+            best = i;
+        }
     }
     USDR_LOG("LIME", USDR_LOG_INFO, "Estimated reference clock %1.4f => %1.2f MHz\n",
-             (double)count / 1e6, (double)clkTbl[i - 1] / 1e6);
+             (double)count / 1e6, (double)clkTbl[best] / 1e6);
 
     if (delta > 1e6)
         return -EFAULT;
 
-    *fref = clkTbl[i - 1];
+    *fref = clkTbl[best];
     return 0;
 }
 
