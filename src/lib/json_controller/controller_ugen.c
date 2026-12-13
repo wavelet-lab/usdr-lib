@@ -104,7 +104,11 @@ int general_call(pdm_dev_t dmdev, const struct sdr_call *pcall,
         }
 
         char b64buf[512]; // base64 size = 4/3 orig size, 256 will definitely fit to 512
-        k = base64_encode(buf, 256, b64buf);
+        k = base64_encode(buf, 256, b64buf, sizeof(b64buf));
+        if (k < 0) {
+            print_rpc_reply(pcall, outbuffer, outbufsz, k, "");
+            return 0;
+        }
         print_rpc_reply(pcall, outbuffer, outbufsz, res, "\"data-length\":256,\"data\":\"%.*s\"", k, b64buf);
 
         return 0;
@@ -124,9 +128,9 @@ int general_call(pdm_dev_t dmdev, const struct sdr_call *pcall,
         if (pcall->call_data_size != 344)
             return -EINVAL;
 
-        res = base64_decode(inbuffer + pcall->call_data_ptr, pcall->call_data_size, buf);
+        res = base64_decode(inbuffer + pcall->call_data_ptr, pcall->call_data_size, buf, sizeof(buf));
         if (res != 256) {
-            USDR_LOG("DSTR", USDR_LOG_ERROR, "Flash sector incorrect length %d\n", res);
+            USDR_LOG("DSTR", USDR_LOG_ERROR, "Flash sector is not 256 bytes of base64: %d\n", res);
             return -EINVAL;
         }
 

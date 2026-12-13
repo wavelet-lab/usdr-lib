@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 #include "base64.h"
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+
+enum {
+    B64_PAD = 64,       // '='
+    B64_INVALID = 0xff, // not a base64 character
+};
 
 static
 unsigned int b64_int(unsigned int ch) {
@@ -12,7 +20,8 @@ unsigned int b64_int(unsigned int ch) {
     // 48-57  Numbers     >>  52-61
     // 43     Plus (+)    >>  62
     // 47     Slash (/)   >>  63
-    // 61     Equal (=)   >>  64~
+    // 61     Equal (=)   >>  64 (B64_PAD)
+    // anything else       >>  B64_INVALID
 
     if (ch == 43)
         return 62;
@@ -21,7 +30,7 @@ unsigned int b64_int(unsigned int ch) {
         return 63;
 
     if (ch == 61)
-        return 64;
+        return B64_PAD;
 
     if ((ch > 47) && (ch < 58))
         return ch + 4;
@@ -32,18 +41,24 @@ unsigned int b64_int(unsigned int ch) {
     if ((ch > 96) && (ch < 123))
         return (ch - 'a') + 26;
 
-    return 0;
+    return B64_INVALID;
 }
 
 static const
 char b64_chr[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 
-int base64_encode(const char* src, unsigned bsz, char* out)
+int base64_encode(const char* src, unsigned bsz, char* out, unsigned outsz)
 {
     unsigned int i = 0, k = 0, s[3];
 
-    while (i < bsz - 2) {
+    // 4 characters for every 3 bytes started, and the terminating zero
+    uint64_t need = ((uint64_t)bsz + 2) / 3 * 4 + 1;
+    if (need > outsz || need > INT_MAX)
+        return -E2BIG;
+
+    // Whole groups of 3 bytes; "bsz - 2" would wrap for bsz below 2
+    while (i + 2 < bsz) {
         s[0] = ((unsigned char*)src)[i++];
         s[1] = ((unsigned char*)src)[i++];
         s[2] = ((unsigned char*)src)[i++];
@@ -83,30 +98,37 @@ int base64_encode(const char* src, unsigned bsz, char* out)
     return k;
 }
 
-int base64_decode(const char* src, unsigned bsz, char* out)
+int base64_decode(const char* src, unsigned bsz, char* out, unsigned outsz)
 {
-    unsigned int i = 0, j = 0, k = 0, s[4];
+    unsigned int i, j, k = 0, s[4];
 
-    for (i = 0; i < bsz; i++) {
-        s[j++] = b64_int(src[i]);
+    if (bsz % 4 != 0)
+        return -EINVAL;
+    if ((uint64_t)bsz / 4 * 3 > INT_MAX)
+        return -E2BIG;
 
-        if (j == 4) {
-            out[k + 0] = ((s[0] & 0xFF) << 2) + ((s[1] & 0x30) >> 4);
-
-            if (s[2] != 64) {
-                out[k + 1] = ((s[1] & 0x0F) << 4) + ((s[2] & 0x3C) >> 2);
-
-                if ((s[3] != 64)) {
-                    out[k + 2] = ((s[2] & 0x03) << 6) + (s[3]);
-                    k += 3;
-                } else {
-                    k += 2;
-                }
-            } else {
-                k += 1;
-            }
-            j = 0;
+    for (i = 0; i < bsz; i += 4) {
+        for (j = 0; j < 4; j++) {
+            s[j] = b64_int((unsigned char)src[i + j]);
+            if (s[j] == B64_INVALID)
+                return -EINVAL;
         }
+
+        // Padding is "xx==" or "xxx=" and only the last group has it
+        unsigned n = (s[3] != B64_PAD) ? 3 : (s[2] != B64_PAD) ? 2 : 1;
+        if (s[0] == B64_PAD || s[1] == B64_PAD || (s[2] == B64_PAD && s[3] != B64_PAD))
+            return -EINVAL;
+        if (n != 3 && i + 4 != bsz)
+            return -EINVAL;
+
+        if (n > outsz - k)
+            return -E2BIG;
+
+        out[k++] = (s[0] << 2) | (s[1] >> 4);
+        if (n > 1)
+            out[k++] = ((s[1] & 0x0F) << 4) | (s[2] >> 2);
+        if (n > 2)
+            out[k++] = ((s[2] & 0x03) << 6) | s[3];
     }
 
     return k;
