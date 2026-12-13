@@ -110,25 +110,35 @@ int mmcm_init_raw_div(lldev_t dev, subdev_t subdev,
     return 0;
 }
 
+// Lock and filter settings for a feedback divider. mmcm_rom[] holds dividers
+// 1..63 in entries 1..63 and divider 64 in entry 0, and nothing above that. The
+// lock settings are the same from 37 up and the filter ones for 63 and 64, so
+// entry 0 also serves the dividers above (high + low time go up to 126)
+static uint64_t mmcm_rom_get(unsigned div)
+{
+    return mmcm_rom[(div < SIZEOF_ARRAY(mmcm_rom)) ? div : 0];
+}
+
 // Lock1,2,3
 int mmcm_init_raw_lock(lldev_t dev, subdev_t subdev, unsigned drpport, int div)
 {
     uint16_t tmp, out;
     int res = 0;
+    uint64_t rom = mmcm_rom_get(div);
 
     // Lock1
     res = res ? res : lowlevel_drp_rd16(dev, subdev, drpport, LockReg1, &tmp);
-    out = (tmp & 0xfc00) | ((mmcm_rom[div] >> 20) & 0x3ff);
+    out = (tmp & 0xfc00) | ((rom >> 20) & 0x3ff);
     res = res ? res : lowlevel_drp_wr16(dev, subdev, drpport, LockReg1, out);
 
     // Lock2
     res = res ? res : lowlevel_drp_rd16(dev, subdev, drpport, LockReg2, &tmp);
-    out = (tmp & 0x8000) | (((mmcm_rom[div] >> 30) & 0x1f) << 10) | (mmcm_rom[div] & 0x3ff);
+    out = (tmp & 0x8000) | (((rom >> 30) & 0x1f) << 10) | (rom & 0x3ff);
     res = res ? res : lowlevel_drp_wr16(dev, subdev, drpport, LockReg2, out);
 
     // Lock3
     res = res ? res : lowlevel_drp_rd16(dev, subdev, drpport, LockReg3, &tmp);
-    out = (tmp & 0x8000) | (((mmcm_rom[div] >> 35) & 0x1f) << 10) | ((mmcm_rom[div] >> 10) & 0x3ff);
+    out = (tmp & 0x8000) | (((rom >> 35) & 0x1f) << 10) | ((rom >> 10) & 0x3ff);
     res = res ? res : lowlevel_drp_wr16(dev, subdev, drpport, LockReg3, out);
 
     return res;
@@ -140,7 +150,8 @@ int mmcm_init_raw_filt(lldev_t dev, subdev_t subdev, unsigned drpport, int div, 
     uint16_t tmp, out;
     int res;
 
-    unsigned tblval = (h) ? (mmcm_rom[div] >> 50) : ((mmcm_rom[div] >> 40) & 0x3ff);
+    uint64_t rom = mmcm_rom_get(div);
+    unsigned tblval = (h) ? (rom >> 50) : ((rom >> 40) & 0x3ff);
     // Lock1
     res = lowlevel_drp_rd16(dev, subdev, drpport, FiltReg1, &tmp);
     if (res)
