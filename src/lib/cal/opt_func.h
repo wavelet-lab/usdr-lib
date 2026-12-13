@@ -33,6 +33,13 @@ typedef int (*evaluate_fn_t)(void* param, int value, int* func);
  * pfx stored fn(x)
  */
 int find_golden_min(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pfx, int exparam);
+
+/* find the minimum of fn() by evaluating it at start, start +/- (exparam + 1), ... up to and
+ * including stop, when the step lands on it. start may be above stop: the points are then taken
+ * downwards. start is always evaluated, so a range of one point is valid.
+ * Of several equal minima the first one met is returned.
+ * exparam is the number of points skipped between two evaluations; a negative value is -EINVAL.
+ */
 int find_iterate_min(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pfx, int exparam);
 
 typedef int (*search_function_t)(int start, int stop, void* param, evaluate_fn_t fn, int* px, int* pfx, int exparam);
