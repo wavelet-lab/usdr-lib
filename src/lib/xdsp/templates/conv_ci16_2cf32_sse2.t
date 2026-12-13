@@ -57,8 +57,9 @@ void TEMPLATE_FUNC_NAME(const void *__restrict indata,
             d2 = _mm_and_si128(t1, ands);
             d3 = _mm_and_si128(_mm_slli_si128(t1, 2), ands);
 
-            t0 = _mm_load_si128(vp++);
-            t1 = _mm_load_si128(vp++);
+            // The input is the stream's buffer: nothing says it is aligned
+            t0 = _mm_loadu_si128(vp++);
+            t1 = _mm_loadu_si128(vp++);
 
             f0 = _mm_cvtepi32_ps(d0);    // Latency 3
             f1 = _mm_cvtepi32_ps(d1);    // Latency 3
@@ -87,10 +88,6 @@ void TEMPLATE_FUNC_NAME(const void *__restrict indata,
         d2 = _mm_and_si128(t1, ands);
         d3 = _mm_and_si128(_mm_slli_si128(t1, 2), ands);
 
-        if (i >= 16) {
-           t0 = _mm_loadu_si128(vp++);
-        }
-
         f0 = _mm_cvtepi32_ps(d0);    // Latency 3
         f1 = _mm_cvtepi32_ps(d1);    // Latency 3
         f2 = _mm_cvtepi32_ps(d2);    // Latency 3
@@ -107,8 +104,11 @@ void TEMPLATE_FUNC_NAME(const void *__restrict indata,
 
       if (i == 0)
           return;
+    }
 
-    } else if (i >= 16) {
+    // One more block of 16 bytes: the whole input if it is shorter than 32
+    // bytes, or what the blocks of 32 left over
+    if (i >= 16) {
         t0 = _mm_loadu_si128(vp++);
         i -= 16;
 
@@ -132,15 +132,15 @@ void TEMPLATE_FUNC_NAME(const void *__restrict indata,
     for (; i >= 8; i -= 8)
     {
         uint64_t v = *(ld++);
-        int16_t a = (int16_t)(v);
-        int16_t b = (int16_t)(v>>16);
-        int16_t c = (int16_t)(v>>32);
-        int16_t d = (int16_t)(v>>48);
+        float a = (int16_t)(v);
+        float b = (int16_t)(v>>16);
+        float c = (int16_t)(v>>32);
+        float d = (int16_t)(v>>48);
 
-        *(outa++) = a;
-        *(outa++) = b;
-        *(outb++) = c;
-        *(outb++) = d;
+        *(outa++) = a * CONV_SCALE;
+        *(outa++) = b * CONV_SCALE;
+        *(outb++) = c * CONV_SCALE;
+        *(outb++) = d * CONV_SCALE;
     }
 
     // do nothing with leftover
