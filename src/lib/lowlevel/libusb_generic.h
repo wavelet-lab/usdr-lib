@@ -176,7 +176,9 @@ struct buffers
     uint32_t bufno_prod;
     uint32_t bufno_cons;
 
-    int fd_event; // if != -1 use event signaling instead of semaphores
+    // if != -1 use event signaling instead of semaphores: the application polls
+    // this fd itself and buffers_ready_wait() never blocks, see libusb_generic.c
+    int fd_event;
     int auto_restart; // auto restart (for IN) to fill up the buffer
     int stop;
 
