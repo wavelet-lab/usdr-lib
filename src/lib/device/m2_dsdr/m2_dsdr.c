@@ -804,7 +804,7 @@ static const uint16_t s_gth_usp_chan_regs[] = {
 };
 
 
-#define MAKE_DSDR_PHY_REG(addr, data)          ((1<<31) | (((addr) & 0xff) << 16) | (((data) & 0xff)))
+#define MAKE_DSDR_PHY_REG(addr, data)          ((1u<<31) | (((addr) & 0xff) << 16) | (((data) & 0xff)))
 
 //
 enum {
