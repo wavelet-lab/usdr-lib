@@ -15,9 +15,6 @@ enum filter_data_alloc_flags {
 
     /**< Do interpolation, decimation otherwise */
     FDAF_INTERPOLATE = 16,
-
-    /**< Don't use SSE/AVX variants  */
-    FDAF_NO_VECTOR  = 256,
 };
 
 filter_function_t conv_filter_c(generic_opts_t cpu_cap, const char **sfunc);

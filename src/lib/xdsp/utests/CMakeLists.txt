@@ -38,6 +38,7 @@ set(TEST_SUIT_SRCS
     conv_ci16_3ci16_utest.c
     conv_3ci16_ci16_utest.c
     conv_3cf32_ci16_utest.c
+    filter_utest.c
 
     ../fft_window_functions.c
     ../fftad_functions.c
@@ -73,6 +74,8 @@ set(TEST_SUIT_SRCS
     ../conv_ci16_3ci16_2.c
     ../conv_3ci16_ci16_2.c
     ../conv_3cf32_ci16_2.c
+    ../filter.c
+    ../conv_filter.c
     ../vbase.c
 )
 
