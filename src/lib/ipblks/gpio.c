@@ -26,7 +26,7 @@ int gpio_config(lldev_t lldev,
                 unsigned cfg)
 {
     uint32_t val;
-    val = (GPIO_CFG_REG << GPIO_CMD_OFF) |
+    val = ((unsigned)GPIO_CFG_REG << GPIO_CMD_OFF) |
             ((portno & GPIO_CFG_IDX_MASK) << GPIO_CFG_IDX_OFF) |
             (cfg & GPIO_CFG_VAL_MASK);
 

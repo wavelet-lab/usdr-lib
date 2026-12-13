@@ -137,7 +137,7 @@ int xsdr_config_rcvdly(xsdr_dev_t *d, unsigned type, unsigned val)
     lldev_t dev = d->base.lmsstate.dev;
     unsigned subdev = d->base.lmsstate.subdev;
 
-    uint32_t cmd = (1 << 31) | (((type + 14) & 0x7f) << 24) | (val & 0xffff);
+    uint32_t cmd = (1u << 31) | (((type + 14) & 0x7f) << 24) | (val & 0xffff);
 
     return lowlevel_reg_wr32(dev, subdev, REG_CFG_PHY_0, cmd);
 }

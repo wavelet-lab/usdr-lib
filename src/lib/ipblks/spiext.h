@@ -19,7 +19,7 @@ typedef uint8_t __u8;
 
 #define MAKE_SPIEXT_CFG(b, cs, div) ((((b) & 3) << 14) | (((cs) & 7) << 8) | ((div) & 0xff))
 #define MAKE_SPIEXT_LSOPADR(cfg, eaddr, baddr) (\
-    ((cfg) << 16) | (((eaddr) & 0xff) << 8) | ((baddr) & 0xff))
+    ((unsigned)(cfg) << 16) | (((eaddr) & 0xff) << 8) | ((baddr) & 0xff))
 
 
 #define SPIEXT_LSOP_GET_CSR(x)  (((x) >> 8) & 0xff)
