@@ -370,18 +370,9 @@ int lmk05318_reg_wr_n(lmk05318_state_t* d, const uint32_t* regs, unsigned count)
     return 0;
 }
 
-
-enum
+void lmk05318_registers_map_reset(lmk05318_state_t* d)
 {
-    LMK05318_REGADDR_MIN = 0x0000,
-    LMK05318_REGADDR_MAX = 0x019B,
-};
-
-static uint32_t registers_map[LMK05318_REGADDR_MAX - LMK05318_REGADDR_MIN + 1];
-
-void lmk05318_registers_map_reset()
-{
-    memset(registers_map, 0xFF, sizeof(registers_map));
+    memset(d->registers_map, 0xFF, sizeof(d->registers_map));
 }
 
 static int lmk05318_add_reg_to_map(lmk05318_state_t* d, const uint32_t* regs, unsigned count)
@@ -396,7 +387,7 @@ static int lmk05318_add_reg_to_map(lmk05318_state_t* d, const uint32_t* regs, un
         }
 
         const unsigned idx = regaddr - LMK05318_REGADDR_MIN;
-        uint32_t* ptr = registers_map + idx;
+        uint32_t* ptr = d->registers_map + idx;
         if(*ptr != (uint32_t)(-1) && (uint8_t)(*ptr) != (uint8_t)regs[j])
         {
             USDR_LOG("5318", USDR_LOG_WARNING, "LMK05318 Rewriting REGADDR 0x%04x : 0x%02x -> 0x%02x", regaddr, (uint8_t)(*ptr), (uint8_t)regs[j]);
@@ -408,22 +399,22 @@ static int lmk05318_add_reg_to_map(lmk05318_state_t* d, const uint32_t* regs, un
 
 int lmk05318_reg_wr_from_map(lmk05318_state_t* d, bool dry_run)
 {
-    for(unsigned j = 0; j < SIZEOF_ARRAY(registers_map); ++j)
+    for(unsigned j = 0; j < SIZEOF_ARRAY(d->registers_map); ++j)
     {
-        if(registers_map[j] == (uint32_t)(-1))
+        if(d->registers_map[j] == (uint32_t)(-1))
             continue;
 
-        uint16_t addr = registers_map[j] >> 8;
-        uint8_t  data = registers_map[j];
+        uint16_t addr = d->registers_map[j] >> 8;
+        uint8_t  data = d->registers_map[j];
 
-        USDR_LOG("5318", USDR_LOG_DEBUG, "LMK05318 Writing register R%03u: 0x%04x = 0x%02x [0x%06x]", j, addr, data, registers_map[j]);
+        USDR_LOG("5318", USDR_LOG_DEBUG, "LMK05318 Writing register R%03u: 0x%04x = 0x%02x [0x%06x]", j, addr, data, d->registers_map[j]);
 
         int res = dry_run ? 0 : lmk05318_reg_wr(d, addr, data);
         if (res)
             return res;
     }
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(d);
     return 0;
 }
 
@@ -903,7 +894,7 @@ int lmk05318_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     uint8_t dummy[4] = {0,0,0,0};
     memset(out, 0, sizeof(lmk05318_state_t));
 
-    lmk05318_registers_map_reset();
+    lmk05318_registers_map_reset(out);
 
     out->dev = dev;
     out->subdev = subdev;

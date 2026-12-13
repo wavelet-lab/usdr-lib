@@ -9,6 +9,12 @@
 #define LMK05318_MAX_OUT_PORTS 8
 #define LMK05318_MAX_REAL_PORTS (LMK05318_MAX_OUT_PORTS - 2)
 
+enum
+{
+    LMK05318_REGADDR_MIN = 0x0000,
+    LMK05318_REGADDR_MAX = 0x019B,
+};
+
 enum xo_input_type
 {
     XO_DC_DIFF_EXT = 0,
@@ -104,6 +110,8 @@ struct lmk05318_state {
     } dpll;
 
     lmk05318_xo_settings_t xo;
+
+    uint32_t registers_map[LMK05318_REGADDR_MAX - LMK05318_REGADDR_MIN + 1];
 };
 
 enum lmk05318_type {

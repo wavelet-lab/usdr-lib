@@ -12,6 +12,8 @@
 #include "../cal/opt_func.h"
 #include "../common/common.h"
 
+#include "lmx2820_jesd_lut.h"
+
 enum {
 
     OSC_IN_MIN = 5000000ull,
@@ -98,57 +100,6 @@ static uint64_t FPD_MAX[MASH_ORDER_THIRD_ORDER + 1] =
 };
 
 #define INSTCAL_R0_MASK (((uint16_t)1 << FCAL_EN_OFF) | ((uint16_t)1 << DBLR_CAL_EN_OFF) | ((uint16_t)1 << INSTCAL_SKIP_ACAL_OFF))
-
-struct jesd_flds
-{
-    uint8_t DAC1_CTRL;
-    uint8_t DAC2_CTRL;
-    uint8_t DAC3_CTRL;
-    uint8_t DAC4_CTRL;
-};
-
-#define JESD_SIZE 252
-static struct jesd_flds JESD[JESD_SIZE];
-
-static void lmx2820_fill_jesd()
-{
-    JESD[0].DAC1_CTRL = 63;
-    JESD[0].DAC2_CTRL = 0;
-    JESD[0].DAC3_CTRL = 0;
-    JESD[0].DAC4_CTRL = 0;
-
-    for(uint8_t i = 1; i < JESD_SIZE; ++i)
-    {
-        if(i < 64)
-        {
-            JESD[i].DAC1_CTRL = JESD[i - 1].DAC1_CTRL - 1;
-            JESD[i].DAC2_CTRL = JESD[i - 1].DAC2_CTRL + 1;
-            JESD[i].DAC3_CTRL = 0;
-            JESD[i].DAC4_CTRL = 0;
-        }
-        else if(i < 127)
-        {
-            JESD[i].DAC1_CTRL = 0;
-            JESD[i].DAC2_CTRL = JESD[i - 1].DAC2_CTRL - 1;
-            JESD[i].DAC3_CTRL = JESD[i - 1].DAC3_CTRL + 1;
-            JESD[i].DAC4_CTRL = 0;
-        }
-        else if(i < 190)
-        {
-            JESD[i].DAC1_CTRL = 0;
-            JESD[i].DAC2_CTRL = 0;
-            JESD[i].DAC3_CTRL = JESD[i - 1].DAC3_CTRL - 1;
-            JESD[i].DAC4_CTRL = JESD[i - 1].DAC4_CTRL + 1;
-        }
-        else
-        {
-            JESD[i].DAC1_CTRL = JESD[i - 1].DAC1_CTRL + 1;
-            JESD[i].DAC2_CTRL = 0;
-            JESD[i].DAC3_CTRL = 0;
-            JESD[i].DAC4_CTRL = JESD[i - 1].DAC4_CTRL - 1;
-        }
-    }
-}
 
 static int lmx2820_spi_post(lmx2820_state_t* obj, uint32_t* regs, unsigned count)
 {
@@ -873,8 +824,6 @@ static int lmx2820_calculate_systef_chain(lmx2820_state_t* st)
     }
     sr->div = div;
     sr->srout_fact = fvco / sr->div_pre / sr->div / 4;
-
-    lmx2820_fill_jesd();
 
     double delay_per_inc = (double)sr->div_pre / 126.0 / fvco;
     sr->delay = delay_per_inc * sr->delay_ctrl;
