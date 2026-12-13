@@ -152,11 +152,16 @@ int _usdr_dmd_create(const struct dev_params *par, pdm_dev_t* odev,
         return res;
 
     dev = (pdm_dev_t)malloc(sizeof(dm_dev_t));
-    if (dev == NULL)
+    if (dev == NULL) {
+        lowlevel_destroy(lldev);
         return -ENOMEM;
+    }
 
     dev->lldev = lldev;
     dev->debug_obj = NULL;
+
+    // Before the debug service: its thread gets the device and runs at once
+    usdr_dmo_init(&dev->obj_head, NULL);
 
 #ifndef __EMSCRIPTEN__
     if (getenv("USDR_DEBUG")) {
@@ -164,12 +169,12 @@ int _usdr_dmd_create(const struct dev_params *par, pdm_dev_t* odev,
         res = usdr_dif_init(NULL, dev, &dev->debug_obj);
         if (res) {
             USDR_LOG("DSTR", USDR_LOG_WARNING, "Failed to run debug service on socket! erorr=%d\n", res);
+            lowlevel_destroy(lldev);
+            free(dev);
             return res;
         }
     }
 #endif
-
-    usdr_dmo_init(&dev->obj_head, NULL);
 
     *odev = dev;
     return 0;
