@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "../vbase.h"
 
+Suite * filter_suite(void);
 Suite * conv_i16_f32_suite(void);
 Suite * conv_f32_i16_suite(void);
 Suite * conv_ci16_2cf32_suite(void);
@@ -55,6 +56,7 @@ int main(int argc, char** argv)
     srunner_add_suite(sr, rtsa_suite());
     srunner_add_suite(sr, fft_window_cf32_suite());
     srunner_add_suite(sr, wvlt_sincos_i16_suite());
+    srunner_add_suite(sr, filter_suite());
     //
     srunner_add_suite(sr, conv_i16_f32_suite());
     srunner_add_suite(sr, conv_ci16_2cf32_suite());

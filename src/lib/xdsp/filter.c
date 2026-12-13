@@ -320,13 +320,21 @@ filter_data_t* filter_data_alloc(unsigned origblksz,
                                 unsigned decim_inter,
                                 unsigned flags)
 {
-    unsigned tapssz = (filer_taps * sizeof(int16_t) + (CACHE_LINE-1)) & (~(CACHE_LINE-1));
-    unsigned datasz = (origblksz * sizeof(int16_t) + (CACHE_LINE-1)) & (~(CACHE_LINE-1));
     filter_data_t* f;
 
     // Not supported yet
     if (flags & FDAF_SEPARATED)
         return NULL;
+
+    // An interpolator keeps its taps as decim_inter phases of ftaps taps each;
+    // that is more than filer_taps when filer_taps is not a multiple of it
+    if ((flags & FDAF_INTERPOLATE) && decim_inter == 0)
+        return NULL;
+    const unsigned phase_taps = (flags & FDAF_INTERPOLATE) ? (filer_taps + decim_inter - 1) / decim_inter : filer_taps;
+    const unsigned stored_taps = (flags & FDAF_INTERPOLATE) ? phase_taps * decim_inter : filer_taps;
+
+    unsigned tapssz = (stored_taps * sizeof(int16_t) + (CACHE_LINE-1)) & (~(CACHE_LINE-1));
+    unsigned datasz = (origblksz * sizeof(int16_t) + (CACHE_LINE-1)) & (~(CACHE_LINE-1));
 
     int res = usdr_alignalloc((void**)&f, CACHE_LINE, sizeof(filter_data_t) +
                              3 * tapssz + datasz);
@@ -349,9 +357,7 @@ filter_data_t* filter_data_alloc(unsigned origblksz,
     }
     if (flags & FDAF_INTERPOLATE) {
         f->flags |= FD_INTERP;
-        f->ftaps = (filer_taps + decim_inter - 1) / decim_inter;
-
-        assert(tapssz >= f->ftaps * decim_inter * sizeof(int16_t));
+        f->ftaps = phase_taps;
     }
 
     memset(tdata, 0, tapssz);
@@ -373,17 +379,15 @@ filter_data_t* filter_data_alloc(unsigned origblksz,
     }
 #endif
 
-    // Rearrange filter taps
-    if ((flags & FDAF_INTERLEAVE) && (!(flags & FDAF_INTERPOLATE)) && (cpu_vcap_get() == OPT_AVX2)) {
-        for (unsigned i = 0; i < filer_taps; i++) {
-            unsigned z = (((~i) & 1)) | ((i & 2) << 2) | ((i & 4)) | ((i & 8) >> 2) | (i & 0xfffffff0);
-            tdata[z] = pfilter[i];
-        }
-    } else if (flags & FDAF_INTERPOLATE) {
-        // Reorganize to poly-phase filter array
+    // Every kernel takes the taps in their natural order; only the
+    // interpolators want them split into phases
+    if (flags & FDAF_INTERPOLATE) {
+        // Reorganize to poly-phase filter array. The phases together may hold
+        // a few taps more than the filter has: those are zero
         for (unsigned k = 0; k < decim_inter; k++) {
             for (unsigned i = 0; i < f->ftaps; i++) {
-                tdata[k * f->ftaps + i] = pfilter[decim_inter * i + decim_inter - k - 1];
+                unsigned src = decim_inter * i + decim_inter - k - 1;
+                tdata[k * f->ftaps + i] = (src < filer_taps) ? pfilter[src] : 0;
             }
         }
     }
@@ -441,8 +445,10 @@ void filter_data_process(filter_data_t* o, int16_t* out)
 {
     o->func(o->history_data, o->filter_data, out, o->blocksz,
             o->decim_inter, o->ftaps);
-    memcpy(o->history_data, o->history_data + o->blocksz,
-           o->history_movebsz);
+    // The end of the data becomes the history of the next block. The two
+    // overlap when the block is shorter than the history
+    memmove(o->history_data, o->history_data + o->blocksz,
+            o->history_movebsz);
 }
 
 unsigned filter_block_size(filter_data_t* o)
