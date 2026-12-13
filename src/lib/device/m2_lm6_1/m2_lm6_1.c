@@ -1386,7 +1386,10 @@ int usdr_device_m2_lm6_1_create(lldev_t dev, /*UNUSED*/ device_id_t devid)
 {
     int res;
 
-    struct dev_m2_lm6_1 *d = (struct dev_m2_lm6_1 *)malloc(sizeof(struct dev_m2_lm6_1));
+    struct dev_m2_lm6_1 *d = (struct dev_m2_lm6_1 *)calloc(1, sizeof(struct dev_m2_lm6_1));
+    if (d == NULL)
+        return -ENOMEM;
+
     res = usdr_device_base_create(&d->base, dev);
     if (res) {
         goto failed_free;
