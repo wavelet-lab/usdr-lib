@@ -357,8 +357,8 @@ int _mdev_create_stream(device_t* dev, const char* sid, const char* dformat,
                         unsigned flags, const char* parameters, stream_handle_t** out_handle)
 {
     dev_multi_t* obj =  container_of(dev, dev_multi_t, virt_dev);
-    bool rx = (strstr(sid, "rx/0") == 0) ? true : false;
-    bool tx = (strstr(sid, "tx/0") == 0) ? true : false;
+    bool rx = (strstr(sid, "rx/0") != NULL);
+    bool tx = (strstr(sid, "tx/0") != NULL);
     if (!rx && !tx) {
         USDR_LOG("MDEV", USDR_LOG_TRACE, "Unknown stream name `%s`\n", sid);
         return -EINVAL;
