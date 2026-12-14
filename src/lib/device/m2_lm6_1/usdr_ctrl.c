@@ -1080,11 +1080,38 @@ static int _usdr_lms6002_dc_calib_rx(struct usdr_dev *d)
     return res;
 }
 
+// The TX side of the calibration on its own, for the transmitter running without the receiver
 static int _usdr_lms6002_dc_calib_tx(struct usdr_dev *d)
 {
-    int res = 0;
+    int res;
+
+    // The calibration modules run only with a PLL running, and with the transmitter alone none may be
+    // tuned yet. The TX one goes where LPF bandwidth tuning needs it; soon after power up it may not
+    // lock at the first try
+    res = lms6002d_tune_pll(&d->lms, true, 320000000);
+    if (res == -ENOLCK) {
+        usleep(5000);
+        res = lms6002d_tune_pll(&d->lms, true, 320000000);
+    }
+
+    res = res ? res : lms6002d_cal_lpf(&d->lms);
+
+    for (unsigned i = 0; i < 16; i++) {
+        res = res ? res : lms6002d_cal_lpf_bandwidth(&d->lms, i, false);
+    }
 
     res = res ? res : lms6002d_cal_txrxlpfdc(&d->lms, true);
+
+    // Whatever happened above, the TX PLL goes back to the LO that was set. That one may be an LO it
+    // never locked to, which is not for the calibration to report
+    if (d->tx_lo) {
+        unsigned rfic_tx_lo = d->tx_lo - d->tx_exten_lo;
+        int res_lo = lms6002d_tune_pll(&d->lms, true, rfic_tx_lo);
+        if (res_lo) {
+            USDR_LOG("UDEV", USDR_LOG_WARNING, "%s: Unable to restore TX_LO=%u after calibration: %d\n",
+                     lowlevel_get_devname(d->base.dev), rfic_tx_lo, res_lo);
+        }
+    }
 
     return res;
 }
