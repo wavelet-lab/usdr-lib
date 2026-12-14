@@ -4,6 +4,7 @@
 set(USDR_D_LIB_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/m2_lm6_1.c
     ${CMAKE_CURRENT_SOURCE_DIR}/usdr_ctrl.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/usdr_pro_fe.c
 #    ${CMAKE_CURRENT_SOURCE_DIR}/device.h
 )
 

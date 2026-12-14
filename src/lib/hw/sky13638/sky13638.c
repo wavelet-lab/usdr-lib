@@ -41,7 +41,7 @@ int sky13638_check(lldev_t dev, subdev_t subdev, lsopaddr_t ls_op_addr)
     res = res ? res : sky13638_reg_get(dev, subdev, ls_op_addr, SKY13638_MAN_USID, &man_usid);
     if (res == -EIO) {
         // Nothing drives the bus in the read frame
-        USDR_LOG("SKY1", USDR_LOG_WARNING, "SKY13638 isn't found on the RFFE bus (%08x)\n", ls_op_addr);
+        USDR_LOG("SKY1", USDR_LOG_NOTE, "SKY13638 isn't found on the RFFE bus (%08x)\n", ls_op_addr);
         return -ENODEV;
     } else if (res) {
         return res;
@@ -54,7 +54,7 @@ int sky13638_check(lldev_t dev, subdev_t subdev, lsopaddr_t ls_op_addr)
         return -ENODEV;
     }
 
-    USDR_LOG("SKY1", USDR_LOG_INFO, "SKY13638 PRODUCT_ID %02x MANUFACTURER_ID %03x USID %x\n",
+    USDR_LOG("SKY1", USDR_LOG_NOTE, "SKY13638 PRODUCT_ID %02x MANUFACTURER_ID %03x USID %x\n",
              prod_id, manufacturer, man_usid & 0xf);
     return 0;
 }
