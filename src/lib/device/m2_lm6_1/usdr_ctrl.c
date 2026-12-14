@@ -358,6 +358,8 @@ int usdr_tx_gen_set(usdr_dev_t *d, bool enable, unsigned chanmsk, int16_t i, int
     return res;
 }
 
+static int _usdr_tx_level_apply(usdr_dev_t *d);
+
 static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
 {
     const freq_auto_band_map_t* cfg = &d->cfg_auto_tx[cfg_idx];
@@ -379,7 +381,10 @@ static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
             return res;
     }
 
-    return usdr_set_tx_port_switch(d, /* d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
+    res = usdr_set_tx_port_switch(d, /* d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
+
+    // Another RFIC output has another level: plan the TX gain or level asked for again
+    return res ? res : _usdr_tx_level_apply(d);
 }
 
 static int _usdr_pwr_state(usdr_dev_t *d, bool tx, bool enable)
@@ -442,6 +447,9 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
                         lowlevel_get_devname(d->base.dev), d->cfg_auto_tx[cfgidx].name0);
 
             res = (res) ? res : _usdr_set_lna_tx(d, cfgidx);
+        } else if (t == USDR_TX_LO_CHANGED) {
+            // The RFIC output stays, the level of the front end at the new frequency does not
+            res = (res) ? res : _usdr_tx_level_apply(d);
         }
         return res;
 
@@ -839,6 +847,7 @@ int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d)
     d->rx_corr.amp_corr = AMP_COMP_2CH_0DB; //AMP_COMP_1CH_0DB;
 
     d->tx_gain_max = USDR_TX_GAIN_NORM;
+    d->tx_level_mode = USDR_TX_LEVEL_MANUAL;
 
     return 0;
 }
@@ -1424,6 +1433,64 @@ static int _usdr_tx_vga2_set(usdr_dev_t *d, int gain, int* actual)
     return lms6002d_set_txvga2_gain(&d->lms, ngain);
 }
 
+// Set what the uSDR Pro front end plans for the TX gain or level asked for, at the TX frequency
+// and on the RFIC output in use. Nothing to do in the manual mode and before the TX frequency is set
+static int _usdr_tx_level_apply(usdr_dev_t *d)
+{
+    usdr_pro_fe_tx_plan_t plan;
+    unsigned rfic_gain = 0;
+    unsigned actual_gain = 0;
+    int actual_level = 0;
+    bool power = (d->tx_level_mode == USDR_TX_LEVEL_POWER);
+    bool rfic_first;
+    int res;
+
+    if (!d->has_pro_fe || d->tx_level_mode == USDR_TX_LEVEL_MANUAL || d->tx_lo == 0)
+        return 0;
+
+    res = power ? usdr_pro_fe_tx_power_plan(&d->pro_fe, d->tx_lo, 10 * d->tx_level_req, d->tx_gain_max, &plan) :
+                  usdr_pro_fe_tx_gain_plan(&d->pro_fe, d->tx_lo, d->tx_level_req, d->tx_gain_max, &plan);
+    if (res)
+        return res;
+
+    // With the second PA about to come on the RFIC gain goes first, and after the front end
+    // otherwise: the level stays at or below the wanted one in between
+    rfic_first = plan.pa2 && !d->pro_fe.tx_act_pa2;
+    if (rfic_first) {
+        res = lms6002d_set_txvga2_gain(&d->lms, plan.rfic_gain);
+    }
+
+    res = res ? res :
+          power ? usdr_pro_fe_tx_power_set(&d->pro_fe, d->tx_lo, 10 * d->tx_level_req, d->tx_gain_max, &rfic_gain, &actual_level) :
+                  usdr_pro_fe_tx_gain_set(&d->pro_fe, d->tx_lo, d->tx_level_req, d->tx_gain_max, &rfic_gain, &actual_gain);
+
+    if (!rfic_first) {
+        res = res ? res : lms6002d_set_txvga2_gain(&d->lms, rfic_gain);
+    }
+
+    d->tx_level_actual = power ? (actual_level + (actual_level >= 0 ? 5 : -5)) / 10 : (int)actual_gain;
+    return res;
+}
+
+int usdr_rfic_set_tx_power(struct usdr_dev *d, int level_dbm, int* actual_dbm)
+{
+    int res;
+
+    if (!d->has_pro_fe)
+        return -ENODEV;
+
+    d->tx_level_mode = USDR_TX_LEVEL_POWER;
+    d->tx_level_req = _usdr_gain_clamp(level_dbm, -200, 100);
+    d->tx_level_actual = d->tx_level_req;
+
+    // Before the TX frequency is set the level is kept and planned with the frequency
+    res = _usdr_tx_level_apply(d);
+    if (actual_dbm) {
+        *actual_dbm = d->tx_level_actual;
+    }
+    return res;
+}
+
 int usdr_rfic_set_gain(struct usdr_dev *d,
                        unsigned gain_type,
                        int gain,
@@ -1520,7 +1587,24 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
         break;
 
     case GAIN_TX_AUTO:
+        if (d->has_pro_fe) {
+            // With the uSDR Pro front end it is a gain over the lowest level at the TX frequency:
+            // the front end takes the second PA and leaves the rest to TX VGA2
+            d->tx_level_mode = USDR_TX_LEVEL_GAIN;
+            d->tx_level_req = _usdr_gain_clamp(gain, 0, 200);
+
+            if (d->tx_lo == 0) {
+                // No TX frequency to plan at yet, it is planned with the frequency
+                res = _usdr_tx_vga2_set(d, d->tx_level_req, &ngain);
+            } else {
+                res = _usdr_tx_level_apply(d);
+                ngain = d->tx_level_actual;
+            }
+            break;
+        }
+        // fallthrough
     case GAIN_TX_VGA2:
+        d->tx_level_mode = USDR_TX_LEVEL_MANUAL;
         res = _usdr_tx_vga2_set(d, gain, &ngain);
         break;
 

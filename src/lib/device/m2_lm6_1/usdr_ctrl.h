@@ -57,6 +57,13 @@ enum {
     USDR_TX_GAIN_FULL = 25,
 };
 
+// What the TX gain follows
+enum usdr_tx_level_modes {
+    USDR_TX_LEVEL_MANUAL = 0, // TX VGA2 as it was set
+    USDR_TX_LEVEL_GAIN,       // A gain over the lowest level of the uSDR Pro front end
+    USDR_TX_LEVEL_POWER,      // A CW level at the antenna port of the uSDR Pro front end
+};
+
 #define MAX_NCO_STREAMS 2
 
 struct freq_data
@@ -177,6 +184,9 @@ struct usdr_dev
     usdr_pro_fe_t pro_fe;
 
     uint8_t tx_gain_max;   // Highest TX VGA2 gain that is set, USDR_TX_GAIN_NORM or USDR_TX_GAIN_FULL
+    uint8_t tx_level_mode; // One of enum usdr_tx_level_modes
+    int tx_level_req;      // The gain (dB) or the level (dBm) asked for in tx_level_mode
+    int tx_level_actual;   // What the front end expects to give for it, same unit
 };
 typedef struct usdr_dev usdr_dev_t;
 
@@ -225,6 +235,11 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
                        unsigned gain_type,
                        int gain,
                        int *actualgain);
+
+// Level of a CW tone at the TX antenna port, dBm. The uSDR Pro front end picks its second PA
+// and the TX gain of the RFIC for it and keeps to it when the TX frequency or the RFIC output
+// changes; -ENODEV on a board without that front end. actual_dbm is the level expected
+int usdr_rfic_set_tx_power(struct usdr_dev *d, int level_dbm, int* actual_dbm);
 
 int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d);
 // pro_fe_params is the `usdrprofe` device parameter for the uSDR Pro front end, NULL for its defaults

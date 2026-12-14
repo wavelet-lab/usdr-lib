@@ -157,7 +157,7 @@ pages:
 #
           - bits: "4"
             name: PA2
-            desc: Second PA in front of the TX filter bank, in the path and on, or bypassed and off.
+            desc: Second PA in front of the TX filter bank, in the path and on, or bypassed and off. The TX level and auto gain of the device set it too
             opts: *tx-pa2-opts
 #
 #     Read only

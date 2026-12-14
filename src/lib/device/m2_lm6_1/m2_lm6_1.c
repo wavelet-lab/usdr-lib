@@ -162,6 +162,8 @@ static int dev_m2_lm6_1_sdr_tx_gain_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint6
 static int dev_m2_lm6_1_sdr_tx_gain_vga1_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
 static int dev_m2_lm6_1_sdr_tx_gain_vga2_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
 static int dev_m2_lm6_1_sdr_tx_gainauto_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
+static int dev_m2_lm6_1_sdr_tx_power_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
+static int dev_m2_lm6_1_sdr_tx_power_get(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t* ovalue);
 
 static int dev_m2_lm6_1_sdr_rx_bandwidth_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
 static int dev_m2_lm6_1_sdr_tx_bandwidth_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value);
@@ -280,6 +282,8 @@ const usdr_dev_param_func_t s_fparams_m2_lm6_1_rev000[] = {
 
     { "/dm/sdr/0/rx/gain/auto",  { dev_m2_lm6_1_sdr_rx_gainauto_set, NULL }},
     { "/dm/sdr/0/tx/gain/auto",  { dev_m2_lm6_1_sdr_tx_gainauto_set, NULL }},
+    // CW level at the TX antenna port of the uSDR Pro front end, dBm as a signed number
+    { "/dm/sdr/0/tx/power",      { dev_m2_lm6_1_sdr_tx_power_set, dev_m2_lm6_1_sdr_tx_power_get }},
 
     { "/dm/sdr/0/rx/path",      { dev_m2_lm6_1_sdr_rx_path_set, NULL }},
     { "/dm/sdr/0/tx/path",      { dev_m2_lm6_1_sdr_tx_path_set, NULL }},
@@ -815,6 +819,24 @@ int dev_m2_lm6_1_sdr_tx_gainauto_set(pdevice_t ud, UNUSED pusdr_vfs_obj_t obj, u
 {
     struct dev_m2_lm6_1 *d = (struct dev_m2_lm6_1 *)ud;
     return usdr_rfic_set_gain(&d->d, GAIN_TX_AUTO, value, NULL);
+}
+
+// The uSDR Pro front end picks its second PA and the TX gain of the RFIC for the level; it reads
+// back as the level expected. -ENODEV without that front end
+int dev_m2_lm6_1_sdr_tx_power_set(pdevice_t ud, UNUSED pusdr_vfs_obj_t obj, uint64_t value)
+{
+    struct dev_m2_lm6_1 *d = (struct dev_m2_lm6_1 *)ud;
+    return usdr_rfic_set_tx_power(&d->d, (int)(int64_t)value, NULL);
+}
+
+int dev_m2_lm6_1_sdr_tx_power_get(pdevice_t ud, UNUSED pusdr_vfs_obj_t obj, uint64_t* ovalue)
+{
+    struct dev_m2_lm6_1 *d = (struct dev_m2_lm6_1 *)ud;
+    if (!d->d.has_pro_fe || d->d.tx_level_mode != USDR_TX_LEVEL_POWER)
+        return -ENODEV;
+
+    *ovalue = (uint64_t)(int64_t)d->d.tx_level_actual;
+    return 0;
 }
 
 int dev_m2_lm6_1_sdr_tx_gain_set(pdevice_t ud, UNUSED pusdr_vfs_obj_t obj, uint64_t value)
