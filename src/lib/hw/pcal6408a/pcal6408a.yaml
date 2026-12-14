@@ -1,0 +1,68 @@
+# Copyright (c) 2023-2026 Wavelet Lab
+# SPDX-License-Identifier: MIT
+
+# Register desc and visual map
+name:         PCAL6408A
+desc:         GPIO
+revision:     "0.0.1"
+processors:   [ c ]
+bus:
+    type: I2C
+    rd_mask: 0x8000
+    usdr_path: /debug/hw/pcal6408a/0/reg
+addr_width:   8
+data_width:   8
+# page_prefix:  True
+# field_prefix: [ Page, RegName ]
+field_macros: True
+
+pages:
+  - name: Top
+    regs:
+      - addr: 0x00
+        name: IP
+        desc: Input Port, read byte
+
+      - addr: 0x01
+        name: OP
+        desc: Output Port, rw
+
+      - addr: 0x02
+        name: PIR
+        desc: Polarity Inversion, rw
+
+      - addr: 0x03
+        name: CR
+        desc: Configuration, rw, 0 - output, 1 - input
+
+      - addr: 0x40
+        name: ODS0
+        desc: Output drive strength of P3..P0, rw, 2 bits per pin
+
+      - addr: 0x41
+        name: ODS1
+        desc: Output drive strength of P7..P4, rw, 2 bits per pin
+
+      - addr: 0x42
+        name: ILR
+        desc: Input latch, rw
+
+      - addr: 0x43
+        name: PER
+        desc: Pull-up / pull-down enable, rw
+
+      - addr: 0x44
+        name: PSR
+        desc: Pull-up / pull-down selection, rw, 0 - pull-down, 1 - pull-up
+
+      - addr: 0x45
+        name: IMR
+        desc: Interrupt mask, rw, 1 - masked
+
+      - addr: 0x46
+        name: ISR
+        desc: Interrupt status, read byte
+
+      - addr: 0x4F
+        name: OPCR
+        desc: Output port configuration, rw, bit 0 selects open-drain outputs

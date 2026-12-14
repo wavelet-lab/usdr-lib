@@ -1325,6 +1325,15 @@ int usdr_device_m2_lm6_1_create_stream(device_t* dev, const char* sid, const cha
             return res;
         }
 
+        // The RX stream calibrates the TX LPF along with its own; with no RX stream it is done here.
+        // The TX LO, when it is set already, is back in place afterwards
+        if (!d->rx) {
+            res = usdr_calib_dc(&d->d, false);
+            if (res) {
+                return res;
+            }
+        }
+
         if (extended_core) {
             res = res ? res : usdr_reset_txfex(&d->d);
         }
