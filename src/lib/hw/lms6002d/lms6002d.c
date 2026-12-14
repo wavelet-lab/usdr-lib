@@ -613,21 +613,38 @@ int lms6002d_set_tx_path(lms6002d_state_t* obj, unsigned path)
     return lms6002d_spi_post(obj, regs, SIZEOF_ARRAY(regs));
 }
 
+// One run of a DC calibration module: load the start value, start, wait for the end and read the result
 static
-int lms6002d_calibration_loop(lms6002d_state_t* obj, uint16_t reg, uint8_t addr, uint8_t *pureg)
+int lms6002d_calibration_run(lms6002d_state_t* obj, uint16_t reg, uint8_t addr, uint8_t start, uint8_t *pureg)
 {
-    uint8_t ureg = 0, ulck;
+    uint8_t ureg, ulck;
     int res;
-    bool fail = true;
-    // Do calibration
-    uint16_t regs_c0[] = {
-        (reg << 8) | MAKE_LMS6002D_TOP_DC_REG(31),
+    uint16_t regs_load[] = {
+        (reg << 8) | MAKE_LMS6002D_TOP_DC_CNTVAL(start),
         (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 0, 1, addr),
+        (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 1, 1, addr),
+        (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 0, 1, addr),
+    };
+    uint16_t regs_start[] = {
         (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(1, 0, 1, addr),
         (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 0, 1, addr),
     };
 
-    res = lms6002d_spi_post(obj, regs_c0, SIZEOF_ARRAY(regs_c0));
+    res = lms6002d_spi_post(obj, regs_load, SIZEOF_ARRAY(regs_load));
+    if (res)
+        return res;
+
+    // A module with no clock, which it has only once a PLL runs, does not take the value; it reports
+    // the end at once and keeps what it holds, which would pass for a result
+    res = lms6002d_spi_rd(obj, (reg) | TOP_DC_REG, &ureg);
+    if (res)
+        return res;
+    if (GET_LMS6002D_TOP_DC_REG_VAL(ureg) != start) {
+        *pureg = GET_LMS6002D_TOP_DC_REG_VAL(ureg);
+        return -EFAULT;
+    }
+
+    res = lms6002d_spi_post(obj, regs_start, SIZEOF_ARRAY(regs_start));
     if (res)
         return res;
 
@@ -639,37 +656,42 @@ int lms6002d_calibration_loop(lms6002d_state_t* obj, uint16_t reg, uint8_t addr,
         if (res)
             return res;
 
-        // read dc_lock
         if (GET_LMS6002D_TOP_DC_CAL_CLBR_DONE(ulck))
             continue;
 
         res = lms6002d_spi_rd(obj, (reg) | TOP_DC_REG, &ureg);
         if (res)
             return res;
-        ureg &= 0x1f;
 
-        if (ureg == 0x1f) {
-            uint16_t p[] = { (reg << 8) | MAKE_LMS6002D_TOP_DC_REG(0),
-                             (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 0, 1, addr),
-                             (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(1, 0, 1, addr),
-                             (reg << 8) | MAKE_LMS6002D_TOP_DC_OP(0, 0, 1, addr),
-                           };
-
-            res = lms6002d_spi_post(obj, p, SIZEOF_ARRAY(p));
-            if (res)
-                return res;
-
-            continue;
-        }
-
-        fail = false;
-        break;
+        *pureg = GET_LMS6002D_TOP_DC_REG_VAL(ureg);
+        return 0;
     }
+
+    return -EFAULT;
+}
+
+static
+int lms6002d_calibration_loop(lms6002d_state_t* obj, uint16_t reg, uint8_t addr, uint8_t *pureg)
+{
+    uint8_t ureg = 0;
+    int res;
+
+    // A module that does not converge comes back to the value it started from. One that ends in
+    // the middle of the range, where it starts, runs again from the bottom: it has converged
+    // when it leaves the bottom, to the middle or anywhere else
+    res = lms6002d_calibration_run(obj, reg, addr, 31, &ureg);
+    if (res == 0 && ureg == 31) {
+        res = lms6002d_calibration_run(obj, reg, addr, 0, &ureg);
+        if (res == 0 && ureg == 0) {
+            res = -EFAULT;
+        }
+    }
+
     USDR_LOG("6002", USDR_LOG_INFO, "calibration[%x:%d] done: %d; %d\n",
-             reg, addr, fail, ureg);
+             reg, addr, res ? 1 : 0, ureg);
 
     *pureg = ureg;
-    return fail ? -EFAULT : 0;
+    return res;
 }
 
 
@@ -741,24 +763,57 @@ int lms6002d_cal_txrxlpfdc(lms6002d_state_t* obj, bool tx)
     int res;
     uint16_t breg = tx ? 0x30 : 0x50;
     uint8_t ureg_i, ureg_q;
+    uint8_t afe_ctrl = 0;
+    bool afe_decode = false;
+    bool txen = GET_LMS6002D_TOP_ENCFG_STXEN(obj->top_encfg);
 
     SET_LMS6002D_TOP_ENREG_CLK_RX_RPL_DCCAL(obj->top_enreg, !tx);
     SET_LMS6002D_TOP_ENREG_CLK_TX_RPL_DCCAL(obj->top_enreg, tx);
+    if (tx) {
+        // The TX LPF calibrates only with the transmitter on, and it is off while only the receiver runs
+        SET_LMS6002D_TOP_ENCFG_STXEN(obj->top_encfg, 1);
+    }
 
     uint16_t regs_0[] = {
         MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg),
+        MAKE_LMS6002D_REG_WR(TOP_ENCFG, obj->top_encfg),
+        // RX: DC offset comparators on, lms6002d_cal_lpf() leaves them off
+        // TX: DAC off, with its output on the filter the calibration runs out of range
+        MAKE_LMS6002D_AFE_MISC(tx ? 1 : 0, tx ? 0 : 1, 1, 1, 1, 1),
     };
 
     res = lms6002d_spi_post(obj, regs_0, SIZEOF_ARRAY(regs_0));
+    if (tx) {
+        // EN_DAC of AFE_MISC is in charge only when the enables are not decoded from the TX and RX ones
+        res = res ? res : lms6002d_spi_rd(obj, AFE_CTRL, &afe_ctrl);
+        if (res == 0) {
+            uint16_t regs_dac[] = {
+                MAKE_LMS6002D_REG_WR(AFE_CTRL, afe_ctrl | AFE_CTRL_DECODE_MSK),
+            };
+            res = lms6002d_spi_post(obj, regs_dac, SIZEOF_ARRAY(regs_dac));
+            afe_decode = true;
+        }
+    }
+
     res = res ? res : lms6002d_calibration_loop(obj, breg, 0, &ureg_i);
     res = res ? res : lms6002d_calibration_loop(obj, breg, 1, &ureg_q);
 
-    // Switch the calibration clocks off whatever happened above, and report what happened above
+    // Switch the calibration off whatever happened above, and report what happened above
     SET_LMS6002D_TOP_ENREG_CLK_LPF_CAL(obj->top_enreg, 0);
     SET_LMS6002D_TOP_ENREG_CLK_RX_RPL_DCCAL(obj->top_enreg, 0);
     SET_LMS6002D_TOP_ENREG_CLK_TX_RPL_DCCAL(obj->top_enreg, 0);
+    SET_LMS6002D_TOP_ENCFG_STXEN(obj->top_encfg, txen);
+
+    if (afe_decode) {
+        uint16_t regs_dac[] = {
+            MAKE_LMS6002D_REG_WR(AFE_CTRL, afe_ctrl),
+        };
+        res = lms6002d_spi_post_always(obj, regs_dac, SIZEOF_ARRAY(regs_dac), res);
+    }
 
     regs_0[0] = MAKE_LMS6002D_REG_WR(TOP_ENREG, obj->top_enreg);
+    regs_0[1] = MAKE_LMS6002D_REG_WR(TOP_ENCFG, obj->top_encfg);
+    regs_0[2] = MAKE_LMS6002D_AFE_MISC(1, 1, 1, 1, 1, 1); //Power down DC offset comparators, DAC back on
     res = lms6002d_spi_post_always(obj, regs_0, SIZEOF_ARRAY(regs_0), res);
     return res;
 }
