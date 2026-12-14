@@ -1,0 +1,184 @@
+# Copyright (c) 2023-2026 Wavelet Lab
+# SPDX-License-Identifier: MIT
+
+# Register desc and visual map
+#
+# Paths of the front end. Every value here is a complete path: the driver sets
+# all the switches it takes. The switches themselves are in usdr_pro_fe_exp.yaml
+name:         USDR_PRO_FE_USR
+desc:         uSDR Pro front end user friendly control
+revision:     "0.0.1"
+processors:   [ c ]
+bus:
+    type: VIRTUAL
+    usdr_path: /debug/hw/usdr_pro_fe_usr/0/reg
+    wr_mask: 0x80000000
+addr_width:   8
+data_width:   24
+# page_prefix:  True
+field_prefix: [ RegName ]
+field_macros: True
+
+# AUTO is the up-converter while the RFIC receives on its low band input and the LNA otherwise
+x-rx-in-opts: &rx-in-opts
+    0b000: AUTO
+    0b001: LNA
+    0b010: ATT
+    0b011: LF
+    0b100: TXLB
+    0b101: DISABLE
+
+# AUTO is the bypass that ends at the RFIC input in use. As the filter in use
+# it stands for no filter: the filter bank is not in the path
+x-rx-filter-opts: &rx-filter-opts
+    0b0000: AUTO
+    0b0001: BYPASS_LOW
+    0b0010: BYPASS_HI
+    0b0011: BAND1
+    0b0100: BAND2
+    0b0101: BAND3
+    0b0110: BAND4
+    0b0111: BAND5
+    0b1000: BAND6
+    0b1001: BAND7
+    0b1010: BAND8
+    0b1011: BAND10
+
+# Step attenuator of the ATT and LF inputs
+x-rx-attn-opts: &rx-attn-opts
+    0b00: "0DB"
+    0b01: "6DB"
+    0b10: "12DB"
+    0b11: "18DB"
+
+x-rx-act-in-opts: &rx-act-in-opts
+    0b001: LNA
+    0b010: ATT
+    0b011: LF
+    0b100: TXLB
+    0b101: DISABLE
+
+x-rfic-rx-opts: &rfic-rx-opts
+    0b00: W
+    0b01: H
+    0b10: L
+
+x-tx-filter-opts: &tx-filter-opts
+    0b0000: BYPASS
+    0b0001: B1_200_300
+    0b0010: B3_440_715
+    0b0011: B5_960_1428
+    0b0100: Z1
+    0b0101: Z2
+    0b0110: Z3
+    0b0111: Z4
+    0b1000: Z6
+    0b1001: DISABLE
+
+x-tx-act-filter-opts: &tx-act-filter-opts
+    0b0000: BYPASS
+    0b0001: B1_200_300
+    0b0010: B3_440_715
+    0b0011: B5_960_1428
+    0b0100: Z1
+    0b0101: Z2
+    0b0110: Z3
+    0b0111: Z4
+    0b1000: Z6
+    0b1001: DISABLE
+    0b1010: LOOPBACK
+
+# Second PA, between the LMS6002 and the TX filter bank
+x-tx-pa2-opts: &tx-pa2-opts
+    0b0: BYPASS
+    0b1: "ON"
+
+# Output the LMS6002 transmits on: LOW is its PA1 (tx path W), HIGH its PA2 (tx path H)
+x-rfic-tx-opts: &rfic-tx-opts
+    0b0: LOW
+    0b1: HIGH
+
+pages:
+  - name: RX
+    regs:
+#
+      - addr: 0x00
+        name: RX_PATH
+        fields:
+          - bits: "2:0"
+            name: IN
+            desc: What the receiver takes its signal from. LNA and ATT are the antenna through the LNA or through the attenuator, LF is the antenna through the attenuator and the up-converter mixer, TXLB is the transmitter through its attenuator
+            opts: *rx-in-opts
+#
+          - bits: "7:4"
+            name: FILTER
+            desc: Filter of the RX filter bank. BYPASS_LOW and BAND1 to BAND7 end at the RF_W input of the LMS6002, BYPASS_HI, BAND8 and BAND10 at RF_H. Not in the path with LF and DISABLE
+            opts: *rx-filter-opts
+#
+          - bits: "9:8"
+            name: ATTN
+            desc: Step attenuator behind the antenna switch. In the path with the ATT and LF inputs only
+            opts: *rx-attn-opts
+#
+#     Read only
+#
+      - addr: 0x01
+        name: RX_STAT
+        fields:
+          - bits: "2:0"
+            name: IN
+            desc: Input in use
+            opts: *rx-act-in-opts
+#
+          - bits: "7:4"
+            name: FILTER
+            desc: Filter in use, AUTO while the filter bank is not in the path (LF and DISABLE)
+            opts: *rx-filter-opts
+#
+          - bits: "9:8"
+            name: RFIC
+            desc: Input the LMS6002 receives on
+            opts: *rfic-rx-opts
+#
+          - bits: "10"
+            name: MISMATCH
+            desc: The path does not end at the input the LMS6002 receives on
+
+  - name: TX
+    regs:
+#
+      - addr: 0x10
+        name: TX_PATH
+        fields:
+          - bits: "3:0"
+            name: FILTER
+            desc: Filter of the TX filter bank. Kept but not in use while the receiver input is TXLB
+            opts: *tx-filter-opts
+#
+          - bits: "4"
+            name: PA2
+            desc: Second PA in front of the TX filter bank, in the path and on, or bypassed and off.
+            opts: *tx-pa2-opts
+#
+#     Read only
+#
+      - addr: 0x11
+        name: TX_STAT
+        fields:
+          - bits: "3:0"
+            name: FILTER
+            desc: Filter in use, LOOPBACK while the transmitter goes to the receiver
+            opts: *tx-act-filter-opts
+#
+          - bits: "4"
+            name: RFIC
+            desc: Output the LMS6002 transmits on. The front end takes the signal from it
+            opts: *rfic-tx-opts
+#
+          - bits: "5"
+            name: PA1
+            desc: First PA is on. It is on the high band output of the LMS6002 and on with it
+#
+          - bits: "6"
+            name: PA2
+            desc: Second PA is in the path
