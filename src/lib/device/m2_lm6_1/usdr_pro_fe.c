@@ -28,6 +28,7 @@
 #include "def_usdr_pro_fe_usr.h"
 
 #include "usdr_pro_fe.h"
+#include "usdr_pro_fe_txcal.h"
 
 // RFFE pins are alternative functions of the user GPIO. The buses are
 // connected only while all three functions are selected; RFFE_SDATA1 (GPIO1)
@@ -395,6 +396,195 @@ int usdr_pro_fe_rfic_tx_set(usdr_pro_fe_t* fe, unsigned rfic_tx)
     fe->rfic_tx = rfic_tx;
     _fe_resolve(fe);
     return _fe_apply(fe, false);
+}
+
+// Supply power the TX gain of the RFIC takes over its gain 0, mW, linear in
+// between; and what the second PA takes
+static const struct {
+    uint8_t gain;
+    uint16_t mw;
+} s_tx_gain_mw[] = {
+    { 0, 0 }, { 5, 100 }, { 10, 100 }, { 15, 200 }, { 17, 300 }, { 20, 400 }, { 22, 500 }, { 25, 800 },
+};
+
+enum {
+    TX_PA2_MW = 400,
+    TX_LEVEL_TOLERANCE = 5, // 0.1 dB: a setting this close to the wanted level reaches it
+};
+
+static unsigned _fe_tx_gain_mw(unsigned gain)
+{
+    for (unsigned i = 1; i < SIZEOF_ARRAY(s_tx_gain_mw); i++) {
+        if (gain <= s_tx_gain_mw[i].gain) {
+            unsigned g0 = s_tx_gain_mw[i - 1].gain, g1 = s_tx_gain_mw[i].gain;
+            unsigned m0 = s_tx_gain_mw[i - 1].mw, m1 = s_tx_gain_mw[i].mw;
+            return m0 + (m1 - m0) * (gain - g0) / (g1 - g0);
+        }
+    }
+    return s_tx_gain_mw[SIZEOF_ARRAY(s_tx_gain_mw) - 1].mw;
+}
+
+// Calibration point at or below freq and how far freq is on the way to the next one, of 256.
+// Frequencies outside the calibration take its first and last point
+static void _fe_txcal_pos(uint64_t freq, unsigned* idx, unsigned* frac)
+{
+    uint64_t khz = freq / 1000;
+
+    if (khz <= TXCAL_FREQ_FIRST_KHZ) {
+        *idx = 0;
+        *frac = 0;
+    } else if (khz < TXCAL_FREQ_GRID_KHZ) {
+        *idx = 0;
+        *frac = (khz - TXCAL_FREQ_FIRST_KHZ) * 256 / (TXCAL_FREQ_GRID_KHZ - TXCAL_FREQ_FIRST_KHZ);
+    } else {
+        uint64_t off = khz - TXCAL_FREQ_GRID_KHZ;
+        uint64_t n = 1 + off / TXCAL_FREQ_STEP_KHZ;
+        if (n >= TXCAL_POINTS - 1) {
+            *idx = TXCAL_POINTS - 2;
+            *frac = 256;
+        } else {
+            *idx = n;
+            *frac = (off % TXCAL_FREQ_STEP_KHZ) * 256 / TXCAL_FREQ_STEP_KHZ;
+        }
+    }
+}
+
+static int _fe_txcal_lerp(int a, int b, unsigned frac)
+{
+    int v = a * (int)(256 - frac) + b * (int)frac;
+    return (v >= 0 ? v + 128 : v - 128) / 256;
+}
+
+// The closest setting to level (0.1 dBm; over the lowest level when over_min) and the cheapest of the ones that reach it
+static int _fe_tx_plan(const usdr_pro_fe_t* fe, uint64_t freq, int level, bool over_min, unsigned rfic_gain_max,
+                       usdr_pro_fe_tx_plan_t* plan)
+{
+    CHECK_CONSTANT_EQ(TX_FILTER_OPTS_BYPASS, 0);
+    CHECK_CONSTANT_EQ(TX_FILTER_OPTS_B3_440_715, 2);
+    CHECK_CONSTANT_EQ(TX_FILTER_OPTS_Z6, TXCAL_FILTERS - 1);
+    CHECK_CONSTANT_EQ(USDR_PRO_FE_RFIC_TX_GAIN_MAX, TXCAL_GAINS - 1);
+
+    unsigned idx, frac;
+    unsigned filter = fe->tx_act_filter;
+    unsigned best_miss = 0, best_mw = 0;
+    int loss = 0;
+
+    if (fe->rfic_tx > USDR_PRO_FE_RFIC_TX_HIGH)
+        return -EINVAL;
+    if (rfic_gain_max > USDR_PRO_FE_RFIC_TX_GAIN_MAX) {
+        rfic_gain_max = USDR_PRO_FE_RFIC_TX_GAIN_MAX;
+    }
+
+    _fe_txcal_pos(freq, &idx, &frac);
+
+    // A filter with no data and a path that does not end at the antenna count as the bypass
+    if (filter < TXCAL_FILTERS && s_txcal_filter[filter][idx] != TXCAL_FILTER_UNKNOWN) {
+        loss = 5 * _fe_txcal_lerp(s_txcal_filter[filter][idx], s_txcal_filter[filter][idx + 1], frac);
+    }
+
+    for (unsigned pa2 = 0; pa2 < 2; pa2++) {
+        const int16_t* l0s = s_txcal_l0[fe->rfic_tx][pa2];
+        const uint8_t* gcomps = s_txcal_gcomp[fe->rfic_tx][pa2];
+        int l0 = _fe_txcal_lerp(l0s[idx], l0s[idx + 1], frac) - loss;
+        // Between two points the lower limit of the two holds
+        unsigned glim = (frac == 0 || (frac != 256 && gcomps[idx] < gcomps[idx + 1])) ? gcomps[idx] : gcomps[idx + 1];
+        unsigned gain = 0, miss, mw;
+        int target;
+
+        if (pa2 == 0) {
+            plan->level_min = l0;
+        }
+        target = over_min ? plan->level_min + level : level;
+
+        if (glim > rfic_gain_max) {
+            glim = rfic_gain_max;
+        }
+        for (unsigned g = 1; g <= glim; g++) {
+            if (abs(l0 + s_txcal_gain[g] - target) < abs(l0 + s_txcal_gain[gain] - target)) {
+                gain = g;
+            }
+        }
+
+        miss = abs(l0 + s_txcal_gain[gain] - target);
+        if (miss <= TX_LEVEL_TOLERANCE) {
+            miss = 0;
+        }
+        mw = _fe_tx_gain_mw(gain) + (pa2 ? TX_PA2_MW : 0);
+
+        if (pa2 == 0 || miss < best_miss || (miss == best_miss && mw < best_mw)) {
+            best_miss = miss;
+            best_mw = mw;
+
+            plan->pa2 = pa2;
+            plan->rfic_gain = gain;
+            plan->level = l0 + s_txcal_gain[gain];
+            plan->extra_mw = mw;
+        }
+    }
+
+    return 0;
+}
+
+int usdr_pro_fe_tx_power_plan(const usdr_pro_fe_t* fe, uint64_t freq, int level, unsigned rfic_gain_max,
+                              usdr_pro_fe_tx_plan_t* plan)
+{
+    return _fe_tx_plan(fe, freq, level, false, rfic_gain_max, plan);
+}
+
+int usdr_pro_fe_tx_gain_plan(const usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, unsigned rfic_gain_max,
+                             usdr_pro_fe_tx_plan_t* plan)
+{
+    // More than any level the chain has over its lowest one
+    if (gain > 200) {
+        gain = 200;
+    }
+    return _fe_tx_plan(fe, freq, 10 * (int)gain, true, rfic_gain_max, plan);
+}
+
+static int _fe_tx_plan_apply(usdr_pro_fe_t* fe, uint64_t freq, const usdr_pro_fe_tx_plan_t* plan)
+{
+    USDR_LOG("PRFE", USDR_LOG_INFO, "TX level at %u MHz: RFIC gain %u%s, about %.1f dBm (%.1f dB over the lowest), +%u mW\n",
+             (unsigned)(freq / 1000000), plan->rfic_gain, plan->pa2 ? " + PA2" : "", plan->level / 10.0,
+             (plan->level - plan->level_min) / 10.0, plan->extra_mw);
+
+    fe->tx_pa2 = plan->pa2 ? TX_PA2_OPTS_ON : TX_PA2_OPTS_BYPASS;
+    _fe_resolve(fe);
+    return _fe_apply(fe, false);
+}
+
+int usdr_pro_fe_tx_power_set(usdr_pro_fe_t* fe, uint64_t freq, int level, unsigned rfic_gain_max,
+                             unsigned* rfic_gain, int* actual_level)
+{
+    usdr_pro_fe_tx_plan_t plan;
+    int res = usdr_pro_fe_tx_power_plan(fe, freq, level, rfic_gain_max, &plan);
+    if (res)
+        return res;
+
+    if (abs(plan.level - level) > TX_LEVEL_TOLERANCE) {
+        USDR_LOG("PRFE", USDR_LOG_WARNING, "TX level %.1f dBm at %u MHz is out of reach, the nearest is %.1f dBm\n",
+                 level / 10.0, (unsigned)(freq / 1000000), plan.level / 10.0);
+    }
+
+    *rfic_gain = plan.rfic_gain;
+    if (actual_level) {
+        *actual_level = plan.level;
+    }
+    return _fe_tx_plan_apply(fe, freq, &plan);
+}
+
+int usdr_pro_fe_tx_gain_set(usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, unsigned rfic_gain_max,
+                            unsigned* rfic_gain, unsigned* actual_gain)
+{
+    usdr_pro_fe_tx_plan_t plan;
+    int res = usdr_pro_fe_tx_gain_plan(fe, freq, gain, rfic_gain_max, &plan);
+    if (res)
+        return res;
+
+    *rfic_gain = plan.rfic_gain;
+    if (actual_gain) {
+        *actual_gain = (plan.level - plan.level_min + 5) / 10;
+    }
+    return _fe_tx_plan_apply(fe, freq, &plan);
 }
 
 int usdr_pro_fe_exp_reg_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value)

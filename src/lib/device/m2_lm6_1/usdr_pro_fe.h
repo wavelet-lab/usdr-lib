@@ -33,6 +33,12 @@
 // IGPO_TXPAFE_CTRL register, whatever the functions of these pins are set to;
 // they stay driven, with both PA off, after usdr_pro_fe_destroy().
 //
+// TX level: the level of a CW tone at the antenna port is known from a
+// calibration (usdr_pro_fe_txcal.h) for both outputs of the RFIC, with and
+// without the second PA, at every TX gain of the RFIC. The usdr_pro_fe_tx_*()
+// functions below pick the second PA and the RFIC gain for a wanted level or
+// gain, at the lowest supply power.
+//
 // Two sets of virtual registers control it:
 //   /debug/hw/usdr_pro_fe_usr/0/reg  paths (usdr_pro_fe_usr.yaml)
 //   /debug/hw/usdr_pro_fe_exp/0/reg  every switch (usdr_pro_fe_exp.yaml)
@@ -55,6 +61,22 @@ enum usdr_pro_fe_rfic_tx {
 enum {
     USDR_PRO_FE_SWITCHES = 4, // SKY13638, one on each RFFE bus
 };
+
+// TX gain of the RFIC (TX VGA2 of the LMS6002), dB
+enum {
+    USDR_PRO_FE_RFIC_TX_GAIN_NORM = 22, // The supply power grows fast above it: 500 mW at 22, 800 mW at 25
+    USDR_PRO_FE_RFIC_TX_GAIN_MAX = 25,
+};
+
+// A setting of the TX chain for a wanted level
+struct usdr_pro_fe_tx_plan {
+    bool pa2;           // The second PA is in the path
+    uint8_t rfic_gain;  // TX gain for the RFIC, dB
+    int16_t level;      // Level of a CW tone expected at the antenna port, 0.1 dBm
+    int16_t level_min;  // The same at RFIC gain 0 without the second PA
+    uint16_t extra_mw;  // Supply power over RFIC gain 0 without the second PA, mW
+};
+typedef struct usdr_pro_fe_tx_plan usdr_pro_fe_tx_plan_t;
 
 // Called when another RX path is selected in the user friendly registers: the
 // device has to choose the RFIC input again, see usdr_pro_fe_rfic_rx_needed()
@@ -127,5 +149,36 @@ int usdr_pro_fe_rfic_rx_set(usdr_pro_fe_t* fe, unsigned rfic_rx);
 // The RFIC transmits on another output, one of enum usdr_pro_fe_rfic_tx. The
 // band switch follows it and the first PA is on with the high band
 int usdr_pro_fe_rfic_tx_set(usdr_pro_fe_t* fe, unsigned rfic_tx);
+
+// The setting for a CW tone of level (0.1 dBm) at freq (Hz) on the RFIC output
+// and through the TX filter in use: the one closest to the level and, of those
+// within 0.5 dB of it, the one with the lowest supply power. So the second PA
+// is on only for what the RFIC gain cannot reach without it. No gain is planned
+// above rfic_gain_max (USDR_PRO_FE_RFIC_TX_GAIN_NORM or _MAX) or above the gain
+// where the PA in the path is 1 dB into compression. A level out of reach gives
+// the nearest one. Nothing is written to the front end
+int usdr_pro_fe_tx_power_plan(const usdr_pro_fe_t* fe, uint64_t freq, int level, unsigned rfic_gain_max,
+                              usdr_pro_fe_tx_plan_t* plan);
+
+// The same for a gain in dB over the lowest level at freq, which is RFIC gain 0
+// without the second PA: the level grows with gain, 1 dB for 1 dB
+int usdr_pro_fe_tx_gain_plan(const usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, unsigned rfic_gain_max,
+                             usdr_pro_fe_tx_plan_t* plan);
+
+// Plan a CW tone of level (0.1 dBm) at freq, switch the second PA as planned
+// and tell the gain the device has to set in the RFIC. actual_level is the level
+// expected, 0.1 dBm. This and usdr_pro_fe_tx_gain_set() take the second PA over
+// from TX_PATH.PA2.
+//
+// When the call turns the second PA on, the device sets the RFIC gain of
+// usdr_pro_fe_tx_power_plan() before it, so that the level never passes the
+// wanted one in between
+int usdr_pro_fe_tx_power_set(usdr_pro_fe_t* fe, uint64_t freq, int level, unsigned rfic_gain_max,
+                             unsigned* rfic_gain, int* actual_level);
+
+// The same for a gain in dB over the lowest level at freq, see
+// usdr_pro_fe_tx_gain_plan(). actual_gain is the gain expected, dB
+int usdr_pro_fe_tx_gain_set(usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, unsigned rfic_gain_max,
+                            unsigned* rfic_gain, unsigned* actual_gain);
 
 #endif
