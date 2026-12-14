@@ -46,6 +46,7 @@
 #include "../device/device_cores.h"
 
 #include "../ipblks/si2c.h"
+#include "../ipblks/rffe.h"
 #include "../ipblks/spiext.h"
 
 #include "unix_vll.h"
@@ -63,7 +64,7 @@ enum {
     BUCKET_RECORDS = 256,
 
     DEF_TIMESCALE = 1000,
-    TO_LS_MS = 1000,          // SPI / I2C completion, as in the kernel driver
+    TO_LS_MS = 1000,          // SPI / I2C / RFFE completion, as in the kernel driver
     TO_REG_MS = 1000,
 };
 
@@ -135,6 +136,7 @@ struct verilator_dev
 
     unsigned spi_int_number[DBMAX_SPI_BUSES];
     unsigned i2c_int_number[DBMAX_I2C_BUSES];
+    unsigned rffe_int_number[DBMAX_RFFE_BUSES];
     unsigned stream_int_number[MAX_STREAMS];
     unsigned stream_cap[MAX_STREAMS];
     unsigned stream_cnf_base[MAX_STREAMS];
@@ -621,6 +623,58 @@ int verilator_wrap_ls_op(lldev_t dev, subdev_t subdev,
 
             USDR_LL_LOG(dev, "VERI", USDR_LOG_NOTE, "I2C%d.%d.%02x:         => %08x\n",
                         i2cinst, i2cbus, i2caddr, dout);
+        }
+        return 0;
+    }
+    case USDR_LSOP_RFFE: {
+        unsigned rffeinst = LSOP_RFFE_INSTANCE(ls_op_addr);
+        unsigned rffebus = LSOP_RFFE_BUSNO(ls_op_addr);
+        unsigned rffesa = LSOP_RFFE_SA(ls_op_addr);
+        unsigned rffereg = LSOP_RFFE_ADDR(ls_op_addr);
+        unsigned base, irq;
+        uint32_t cmd;
+
+        if (rffeinst >= pdb->rffe_count)
+            return -EINVAL;
+        if (pdb->rffe_core[rffeinst] != RFFE_CORE_SIMPLE)
+            return -EINVAL;
+
+        base = pdb->rffe_base[rffeinst];
+        irq = d->rffe_int_number[rffeinst];
+
+        res = rffe_make_ctrl_reg(ls_op_addr, (const uint8_t*)pout, memoutsz, meminsz, &cmd);
+        if (res)
+            return res;
+
+        // Only a read sequence ends with an event
+        if (meminsz > 0)
+            veri_clear_event(d, irq, 0);
+
+        res = veri_vreg_wr32(d, base, cmd);
+        if (res)
+            return res;
+
+        USDR_LL_LOG(dev, "VERI", USDR_LOG_NOTE, "RFFE%d.%d.%x.%02x: W=%d R=%d CMD=%08x\n",
+                    rffeinst, rffebus, rffesa, rffereg, (int)memoutsz, (int)meminsz, cmd);
+
+        if (meminsz > 0) {
+            uint32_t dout;
+
+            res = veri_wait_event(d, irq, (uint64_t)TO_LS_MS * d->timescale, &cnt);
+            if (res) {
+                USDR_LL_LOG(dev, "VERI", USDR_LOG_ERROR, "RFFE%d.%d.%x.%02x: no completion event: %d\n",
+                            rffeinst, rffebus, rffesa, rffereg, res);
+                return res;
+            }
+
+            dout = d->rb_ev_data[irq];
+            USDR_LL_LOG(dev, "VERI", USDR_LOG_NOTE, "RFFE%d.%d.%x.%02x:         => %08x\n",
+                        rffeinst, rffebus, rffesa, rffereg, dout);
+
+            // No slave or a parity error in the frame read
+            res = rffe_parse_rb_reg(dout, (uint8_t*)pin);
+            if (res)
+                return res;
         }
         return 0;
     }
@@ -1130,6 +1184,7 @@ int verilator_wrap_plugin_create(unsigned pcount, const char** devparam,
     } bii[] = {
     { DNLLFP_IRQ(DN_BUS_SPI, "%d"), dev->spi_int_number, dev->db.spi_count },
     { DNLLFP_IRQ(DN_BUS_I2C, "%d"), dev->i2c_int_number, dev->db.i2c_count },
+    { DNLLFP_IRQ(DN_BUS_RFFE, "%d"), dev->rffe_int_number, dev->db.rffe_count },
     { DNLLFP_IRQ(DN_SRX, "%d"), dev->stream_int_number, dev->db.srx_count },
     { DNLLFP_IRQ(DN_STX, "%d"), dev->stream_int_number + dev->db.srx_count, dev->db.stx_count },
     { DNLLFP_NAME(DN_SRX, "%d", DNP_DMACAP), dev->stream_cap, dev->db.srx_count },
@@ -1143,7 +1198,7 @@ int verilator_wrap_plugin_create(unsigned pcount, const char** devparam,
             res = usdr_device_vfs_obj_val_get_u64(dev->ll.pdev, buffer, &tmp);
             if (res)
                 goto fail_dev;
-            if (i < 4 && tmp >= MAX_INTERRUPTS) {
+            if (i < 5 && tmp >= MAX_INTERRUPTS) {
                 res = -EINVAL;
                 goto fail_dev;
             }

@@ -9,6 +9,7 @@
 enum {
     DBMAX_SPI_BUSES = 8,
     DBMAX_I2C_BUSES = 4,
+    DBMAX_RFFE_BUSES = 2,
     DBMAX_IDXREG_MAPS = 2,
     DBMAX_SRX = 16,
     DBMAX_STX = 16,
@@ -28,6 +29,7 @@ struct device_bus
 {
     unsigned spi_count;
     unsigned i2c_count;
+    unsigned rffe_count;
     unsigned idx_regsps;
     unsigned srx_count;
     unsigned stx_count;
@@ -42,6 +44,9 @@ struct device_bus
     unsigned i2c_core[DBMAX_I2C_BUSES];
     unsigned spi_base[DBMAX_SPI_BUSES];
     unsigned i2c_base[DBMAX_I2C_BUSES];
+
+    unsigned rffe_core[DBMAX_RFFE_BUSES];
+    unsigned rffe_base[DBMAX_RFFE_BUSES];
 
     unsigned idxreg_base[DBMAX_IDXREG_MAPS];
     unsigned idxreg_virt_base[DBMAX_IDXREG_MAPS];

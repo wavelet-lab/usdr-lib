@@ -16,6 +16,7 @@ set(TEST_SUIT_SRCS
     lmx2820_solver_test.c
     lmx1214_solver_test.c
     lmx1204_solver_test.c
+    rffe_test.c
 )
 
 include_directories(../lib/xdsp)

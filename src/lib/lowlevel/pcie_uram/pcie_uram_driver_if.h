@@ -18,6 +18,7 @@ struct pcie_driver_uuid {
 
 #define MAX_SPI_COUNT      8
 #define MAX_I2C_COUNT      4
+#define MAX_RFFE_COUNT     2
 #define MAX_INDEXED_SPACES 4
 #define MAX_STREAM_COUNT   16
 #define MAX_MEMORY_COUNT   4
@@ -36,6 +37,7 @@ struct pcie_driver_uuid {
 struct pcie_driver_devlayout {
     unsigned spi_cnt;
     unsigned i2c_cnt;
+    unsigned rffe_cnt;
     unsigned idx_regsp_cnt;
 
     unsigned interrupt_count;
@@ -52,6 +54,10 @@ struct pcie_driver_devlayout {
     unsigned i2c_base[MAX_I2C_COUNT];
     unsigned i2c_core[MAX_I2C_COUNT];
     unsigned i2c_int_number[MAX_I2C_COUNT];
+
+    unsigned rffe_base[MAX_RFFE_COUNT];
+    unsigned rffe_core[MAX_RFFE_COUNT];
+    unsigned rffe_int_number[MAX_RFFE_COUNT];
 
     unsigned idx_regsp_base[MAX_INDEXED_SPACES];
     unsigned idx_regsp_vbase[MAX_INDEXED_SPACES];
@@ -95,6 +101,14 @@ struct pcie_driver_si2c {
     unsigned char rdb[8];
     void* wrb_p; // Reserved for future I2C cores
     void* rdb_p; // Reserved for future I2C cores
+};
+
+struct pcie_driver_rffe {
+    unsigned addr; // [8 bit instance_no][4 bit bus_no][4 bit slave address][16 bit register]
+    unsigned wcnt;
+    unsigned rcnt;
+    unsigned char wrb[4];
+    unsigned char rdb[4];
 };
 
 enum sdma_stream_type {
@@ -154,6 +168,8 @@ struct pcie_driver_woa_oob {
 #define PCIE_DRIVER_SI2C_TRANSACT  _IOWR(PCIE_DRIVER_MAGIC, 5, struct pcie_driver_si2c)
 
 #define PCIE_DRIVER_WAIT_SINGLE_EVENT     _IOW(PCIE_DRIVER_MAGIC, 6, uint32_t)
+
+#define PCIE_DRIVER_RFFE_TRANSACT  _IOWR(PCIE_DRIVER_MAGIC, 7, struct pcie_driver_rffe)
 
 #define PCIE_DRIVER_DMA_CONF              _IOWR(PCIE_DRIVER_MAGIC, 16, struct pcie_driver_sdma_conf)
 #define PCIE_DRIVER_DMA_UNCONF            _IOW(PCIE_DRIVER_MAGIC, 16, uint32_t)

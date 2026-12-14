@@ -10,6 +10,7 @@
 #include "../device/device_bus.h"
 #include "../device/device_names.h"
 #include "../../ipblks/si2c.h"
+#include "../../ipblks/rffe.h"
 
 
 
@@ -51,6 +52,7 @@ struct usb_uram_generic
 
     unsigned spi_int_number[MAX_INTERRUPTS];
     unsigned i2c_int_number[MAX_INTERRUPTS];
+    unsigned rffe_int_number[MAX_INTERRUPTS];
     struct i2c_cache i2cc[4 * DBMAX_I2C_BUSES];
 
     uint32_t ntfy_seqnum_exp;

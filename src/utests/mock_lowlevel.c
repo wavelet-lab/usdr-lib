@@ -74,6 +74,21 @@ int mock_ls_op(UNUSED lldev_t dev, UNUSED subdev_t subdev,
         memcpy(pin, &i2cin, meminsz);
         return 0;
     }
+    case USDR_LSOP_RFFE: {
+        // One byte either way, as the real transports
+        if (!((memoutsz == 1 && meminsz == 0) || (memoutsz == 0 && meminsz == 1)))
+            return -EINVAL;
+
+        uint8_t rffeout = (memoutsz) ? *(const uint8_t*)pout : 0;
+
+        USDR_LOG("PCIE", USDR_LOG_NOTE, "RFFE%08x: W=%zd R=%zd DW=%02x\n",
+                 ls_op_addr, memoutsz, meminsz, rffeout);
+
+        if (meminsz) {
+            *(uint8_t*)pin = 0xff;
+        }
+        return 0;
+    }
     }
     return -EOPNOTSUPP;
 }
