@@ -17,6 +17,7 @@
 #include "../hw/tmp114/tmp114.h"
 #include "../hw/si5332/si5332.h"
 #include "../hw/tps6381x/tps6381x.h"
+#include "../hw/pcal6408a/pcal6408a.h"
 #include "../ipblks/xlnx_bitstream.h"
 
 #include "../generic_usdr/generic_regs.h"
@@ -55,6 +56,7 @@ enum usdr_rev000 {
     I2C_BUS_SI5332A  = MAKE_LSOP_I2C_ADDR(0, 0, I2C_DEV_CLKGEN),
     I2C_BUS_TPS63811 = MAKE_LSOP_I2C_ADDR(0, 0, I2C_DEV_DCDCBOOST),
     I2C_BUS_TEMP     = MAKE_LSOP_I2C_ADDR(0, 0, I2C_DEV_TMP114NB),
+    I2C_BUS_GPIO_EXP = MAKE_LSOP_I2C_ADDR(0, 0, I2C_DEV_PCAL6408A_ADDR_VDD),
 
     I2C_BUS_FRONTEND = MAKE_LSOP_I2C_ADDR(0, 1, 0),
 
@@ -826,6 +828,22 @@ int usdr_tx_vga1_dccorr(usdr_dev_t *d, int8_t i, int8_t q)
     return lms6002d_set_txvga1_dc(&d->lms, (uint8_t)ci, (uint8_t)cq);
 }
 
+// Report whether the PCAL6408A GPIO expander is on the board
+static int _usdr_pcal6408a_probe(struct usdr_dev *d)
+{
+    lldev_t dev = d->base.dev;
+    int res = pcal6408a_check(dev, d->subdev, I2C_BUS_GPIO_EXP);
+
+    if (res == 0) {
+        USDR_LOG("UDEV", USDR_LOG_INFO, "GPIO expander PCAL6408A found\n");
+    } else if (res == -ENODEV) {
+        USDR_LOG("UDEV", USDR_LOG_INFO, "GPIO expander PCAL6408A not found\n");
+        res = 0;
+    }
+
+    return res;
+}
+
 int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
 {
     lldev_t dev = d->base.dev;
@@ -995,6 +1013,9 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
     if (d->hw_board_rev == USDR_REV_3) {
         res = dev_gpo_set(dev, IGPO_ENABLE_OSC, ext_clk == 1 ? 0 : 1);
         usleep(1000);
+
+        // GPIO expander PCAL6408A
+        res = res ? res : _usdr_pcal6408a_probe(d);
     }
 
     // Wait for clock to settle

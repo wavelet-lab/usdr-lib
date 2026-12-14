@@ -98,6 +98,8 @@ enum RFE_BUS_ADDRS {
 // All I2C devices used accross the famaly
 enum {
     I2C_GENERAL_CALL  = 0x00,
+    I2C_DEV_PCAL6408A_ADDR_GND = 0x20, //7'b010_0000;
+    I2C_DEV_PCAL6408A_ADDR_VDD = 0x21, //7'b010_0001;
     I2C_DEV_AT24_MEM  = 0x50,        //7'b101_0000;
     I2C_DEV_AT24_SEC  = 0x58,        //7'b101_1000;
     I2C_DEV_PMIC_FPGA = 0x60,        //7'b110_0000;
