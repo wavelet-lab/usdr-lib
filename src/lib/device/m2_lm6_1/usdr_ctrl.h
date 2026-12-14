@@ -12,6 +12,7 @@
 #include "../dev_param.h"
 #include "../hw/lms6002d/lms6002d.h"
 #include "../generic_usdr/generic_regs.h"
+#include "usdr_pro_fe.h"
 
 
 enum {
@@ -162,6 +163,10 @@ struct usdr_dev
 
     freq_auto_band_map_t cfg_auto_rx[USDR_MAX_RX_BANDS];
     freq_auto_band_map_t cfg_auto_tx[USDR_MAX_TX_BANDS];
+
+    // Front end of the uSDR Pro
+    bool has_pro_fe;
+    usdr_pro_fe_t pro_fe;
 };
 typedef struct usdr_dev usdr_dev_t;
 
@@ -212,7 +217,8 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
                        int *actualgain);
 
 int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d);
-int usdr_init(struct usdr_dev *d, int ext_clk, unsigned int ext_fref);
+// pro_fe_params is the `usdrprofe` device parameter for the uSDR Pro front end, NULL for its defaults
+int usdr_init(struct usdr_dev *d, int ext_clk, unsigned int ext_fref, const char* pro_fe_params);
 
 int usdr_dtor(struct usdr_dev *d);
 

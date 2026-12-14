@@ -1130,6 +1130,7 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
     int ext_clk = -1;
     unsigned ext_refclk = 0;
     const char* fe = NULL;
+    const char* pro_fe = NULL;
 
     for (unsigned i = 0; i < pcount; i++) {
         if (devval[i] == NULL &&
@@ -1149,6 +1150,9 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
             ext_refclk = atoi(devval[i]);
         } else if (strcmp(devparam[i], "fe") == 0) {
             fe = devval[i];
+        } else if (strcmp(devparam[i], "usdrprofe") == 0) {
+            // Paths of the uSDR Pro front end; without a value it is as if not set
+            pro_fe = devval[i];
         }
     }
 
@@ -1156,7 +1160,7 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
     if (res)
         return res;
 
-    res = usdr_init(&d->d, ext_clk, ext_refclk);
+    res = usdr_init(&d->d, ext_clk, ext_refclk, pro_fe);
     if (res)
         return res;
 

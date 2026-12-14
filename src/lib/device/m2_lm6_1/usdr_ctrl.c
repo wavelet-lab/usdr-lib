@@ -261,6 +261,13 @@ static int dev_gpo_set(lldev_t dev, unsigned bank, unsigned data)
     return lowlevel_reg_wr32(dev, 0, 0, ((bank & 0x7f) << 24) | (data & 0xff));
 }
 
+// Enable of the external RX mixer. It is active low on the board with the
+// uSDR Pro front end and active high on the others
+static int _usdr_rx_mixer_en(usdr_dev_t *d, bool en)
+{
+    return dev_gpo_set(d->base.dev, IGPO_RXMIX_EN, (en != d->has_pro_fe) ? 1 : 0);
+}
+
 static int dev_gpi_get32(lldev_t dev, unsigned bank, unsigned* data)
 {
     return lowlevel_reg_rd32(dev, 0, 16 + (bank / 4), data);
@@ -284,6 +291,15 @@ static int _usdr_set_lna_rx(usdr_dev_t *d, unsigned cfg_idx)
     res = lms6002d_set_rx_path(&d->lms, ((d->rx_rfic_lna = band)));
     if (res)
         return res;
+
+    if (d->has_pro_fe) {
+        // RF_W is LNA1 and RF_H is LNA2; LNA3 is behind the up-converter mixer
+        res = usdr_pro_fe_rfic_rx_set(&d->pro_fe,
+                                      band == RXPATH_LNA1 ? USDR_PRO_FE_RFIC_RX_W :
+                                      band == RXPATH_LNA2 ? USDR_PRO_FE_RFIC_RX_H : USDR_PRO_FE_RFIC_RX_L);
+        if (res)
+            return res;
+    }
 
     return usdr_set_rx_port_switch(d, /*d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
 }
@@ -356,6 +372,13 @@ static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
     if (res)
         return res;
 
+    if (d->has_pro_fe) {
+        // PA2 of the LMS6002 (tx path H) is the high band output the front end has its first PA on
+        res = usdr_pro_fe_rfic_tx_set(&d->pro_fe, band == TXPATH_PA2 ? USDR_PRO_FE_RFIC_TX_HIGH : USDR_PRO_FE_RFIC_TX_LOW);
+        if (res)
+            return res;
+    }
+
     return usdr_set_tx_port_switch(d, /* d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
 }
 
@@ -392,6 +415,18 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
     case USDR_RX_LNA_CHANGED:
         if (d->rx_rfic_path == USDR_RX_AUTO) {
             cfgidx = get_antenna_cfg_by_freq(d->rx_lo, d->cfg_auto_rx, USDR_MAX_RX_BANDS);
+            if (d->has_pro_fe) {
+                // A filter selected in the Pro front end ends at one RFIC input, whatever the frequency is
+                unsigned fe_rx = usdr_pro_fe_rfic_rx_needed(&d->pro_fe);
+                unsigned fe_band = (fe_rx == USDR_PRO_FE_RFIC_RX_W) ? RXPATH_LNA1 :
+                                   (fe_rx == USDR_PRO_FE_RFIC_RX_H) ? RXPATH_LNA2 : RXPATH_LNA3;
+                for (unsigned i = 0; fe_rx != USDR_PRO_FE_RFIC_RX_NONE && i < USDR_MAX_RX_BANDS; i++) {
+                    if (d->cfg_auto_rx[i].band == fe_band) {
+                        cfgidx = i;
+                        break;
+                    }
+                }
+            }
             USDR_LOG("UDEV", USDR_LOG_INFO, "%s: Auto RX band selection: %s\n",
                         lowlevel_get_devname(d->base.dev), d->cfg_auto_rx[cfgidx].name0);
 
@@ -828,12 +863,19 @@ int usdr_tx_vga1_dccorr(usdr_dev_t *d, int8_t i, int8_t q)
     return lms6002d_set_txvga1_dc(&d->lms, (uint8_t)ci, (uint8_t)cq);
 }
 
-// Report whether the PCAL6408A GPIO expander is on the board
-static int _usdr_pcal6408a_probe(struct usdr_dev *d)
+// Another RX path is selected in the Pro front end
+static int _usdr_pro_fe_rx_changed(void* param)
+{
+    return _usdr_signal_event((struct usdr_dev *)param, USDR_RX_LNA_CHANGED);
+}
+
+// Report whether the PCAL6408A GPIO expander is on the board. Only the uSDR Pro has it
+static int _usdr_pcal6408a_probe(struct usdr_dev *d, bool *found)
 {
     lldev_t dev = d->base.dev;
     int res = pcal6408a_check(dev, d->subdev, I2C_BUS_GPIO_EXP);
 
+    *found = (res == 0);
     if (res == 0) {
         USDR_LOG("UDEV", USDR_LOG_INFO, "GPIO expander PCAL6408A found\n");
     } else if (res == -ENODEV) {
@@ -844,7 +886,7 @@ static int _usdr_pcal6408a_probe(struct usdr_dev *d)
     return res;
 }
 
-int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
+int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref, const char* pro_fe_params)
 {
     lldev_t dev = d->base.dev;
     int res;
@@ -1014,8 +1056,19 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
         res = dev_gpo_set(dev, IGPO_ENABLE_OSC, ext_clk == 1 ? 0 : 1);
         usleep(1000);
 
-        // GPIO expander PCAL6408A
-        res = res ? res : _usdr_pcal6408a_probe(d);
+        // GPIO expander PCAL6408A: with it the board is a uSDR Pro and has the Pro front end.
+        // The GPIO bank is at 1.8V by now, what the RFFE buses of the front end need
+        bool has_gpio_exp = false;
+        res = res ? res : _usdr_pcal6408a_probe(d, &has_gpio_exp);
+        if (res == 0 && has_gpio_exp) {
+            res = usdr_pro_fe_create(dev, d->subdev, I2C_BUS_GPIO_EXP, pro_fe_params,
+                                     &_usdr_pro_fe_rx_changed, d, &d->pro_fe);
+            d->has_pro_fe = (res == 0);
+        }
+    }
+
+    if (res == 0 && pro_fe_params && !d->has_pro_fe) {
+        USDR_LOG("UDEV", USDR_LOG_WARNING, "Parameter `usdrprofe` is ignored: the board has no uSDR Pro front end\n");
     }
 
     // Wait for clock to settle
@@ -1045,7 +1098,7 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
     res = res ? res : lms6002d_trf_enable(&d->lms, false);
     res = res ? res : lms6002d_rfe_enable(&d->lms, false);
 
-    res = res ? res : dev_gpo_set(dev, IGPO_RXMIX_EN, 0);
+    res = res ? res : _usdr_rx_mixer_en(d, false);
 
     res = res ? res : usdr_set_rx_port_switch(d, d->cfg_auto_rx[1].sw);
     res = res ? res : usdr_set_tx_port_switch(d, d->cfg_auto_tx[0].sw);
@@ -1065,6 +1118,14 @@ fail:
 int usdr_dtor(struct usdr_dev *d)
 {
     lldev_t dev = d->base.dev;
+
+    // External RX mixer off. Its polarity depends on the front end, so before the front end is gone
+    _usdr_rx_mixer_en(d, false);
+
+    if (d->has_pro_fe) {
+        usdr_pro_fe_destroy(&d->pro_fe);
+        d->has_pro_fe = false;
+    }
 
     dev_gpo_set(dev, IGPO_LMS_RST, 0);
     dev_gpo_set(dev, IGPO_LED, 0);
@@ -1516,7 +1577,7 @@ int usdr_set_rx_port_switch(struct usdr_dev *d, unsigned path)
     int res = 0;
     bool mixer_en = (path >> 1) ? true : false;
     res = (res) ? res : dev_gpo_set(d->base.dev, IGPO_RXSW, path & 1);
-    res = (res) ? res : dev_gpo_set(d->base.dev, IGPO_RXMIX_EN, path >> 1);
+    res = (res) ? res : _usdr_rx_mixer_en(d, mixer_en);
 
     if (mixer_en != d->mexir_en) {
         d->mexir_en = mixer_en;
