@@ -49,6 +49,14 @@ enum usdrgains {
     GAIN_TX_AUTO,
 };
 
+// TX VGA2 of the LMS6002, dB. Its supply power grows fast at the top (about
+// 500 mW over gain 0 at 22 and 800 mW at 25), so no gain above USDR_TX_GAIN_NORM
+// is set unless the device is created with the `txhighgain` parameter
+enum {
+    USDR_TX_GAIN_NORM = 22,
+    USDR_TX_GAIN_FULL = 25,
+};
+
 #define MAX_NCO_STREAMS 2
 
 struct freq_data
@@ -167,6 +175,8 @@ struct usdr_dev
     // Front end of the uSDR Pro
     bool has_pro_fe;
     usdr_pro_fe_t pro_fe;
+
+    uint8_t tx_gain_max;   // Highest TX VGA2 gain that is set, USDR_TX_GAIN_NORM or USDR_TX_GAIN_FULL
 };
 typedef struct usdr_dev usdr_dev_t;
 

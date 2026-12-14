@@ -1131,6 +1131,7 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
     unsigned ext_refclk = 0;
     const char* fe = NULL;
     const char* pro_fe = NULL;
+    bool tx_high_gain = false;
 
     for (unsigned i = 0; i < pcount; i++) {
         if (devval[i] == NULL &&
@@ -1153,12 +1154,19 @@ int usdr_device_m2_lm6_1_initialize(pdevice_t udev, unsigned pcount, const char*
         } else if (strcmp(devparam[i], "usdrprofe") == 0) {
             // Paths of the uSDR Pro front end; without a value it is as if not set
             pro_fe = devval[i];
+        } else if (strcmp(devparam[i], "txhighgain") == 0) {
+            // TX gains above USDR_TX_GAIN_NORM, which take much more supply power; on unless its value is 0
+            tx_high_gain = (devval[i] == NULL) || (*devval[i] != '0');
         }
     }
 
     res = usdr_ctor(dev, 0, &d->d);
     if (res)
         return res;
+
+    if (tx_high_gain) {
+        d->d.tx_gain_max = USDR_TX_GAIN_FULL;
+    }
 
     res = usdr_init(&d->d, ext_clk, ext_refclk, pro_fe);
     if (res)

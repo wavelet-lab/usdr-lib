@@ -838,6 +838,8 @@ int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d)
 
     d->rx_corr.amp_corr = AMP_COMP_2CH_0DB; //AMP_COMP_1CH_0DB;
 
+    d->tx_gain_max = USDR_TX_GAIN_NORM;
+
     return 0;
 }
 
@@ -1407,6 +1409,21 @@ int _usdr_gain_clamp(int gain, int gain_min, int gain_max)
     return gain;
 }
 
+// TX VGA2 within what the device allows
+static int _usdr_tx_vga2_set(usdr_dev_t *d, int gain, int* actual)
+{
+    int ngain = _usdr_gain_clamp(gain, GAIN_TX_VGA2_MIN, d->tx_gain_max);
+    if (gain > ngain && d->tx_gain_max < GAIN_TX_VGA2_MAX) {
+        USDR_LOG("UDEV", USDR_LOG_WARNING, "%s: TX gain %d is limited to %d; the device parameter `txhighgain` allows up to %d at a much higher supply power\n",
+                 lowlevel_get_devname(d->base.dev), gain, ngain, GAIN_TX_VGA2_MAX);
+    }
+
+    if (actual) {
+        *actual = ngain;
+    }
+    return lms6002d_set_txvga2_gain(&d->lms, ngain);
+}
+
 int usdr_rfic_set_gain(struct usdr_dev *d,
                        unsigned gain_type,
                        int gain,
@@ -1504,8 +1521,7 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
 
     case GAIN_TX_AUTO:
     case GAIN_TX_VGA2:
-        ngain = _usdr_gain_clamp(gain, GAIN_TX_VGA2_MIN, GAIN_TX_VGA2_MAX);
-        res = lms6002d_set_txvga2_gain(&d->lms, ngain);
+        res = _usdr_tx_vga2_set(d, gain, &ngain);
         break;
 
     default:
