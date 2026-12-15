@@ -972,6 +972,7 @@ enum fe_params {
     P_ATTN,
     P_TXFILTER,
     P_PA2,
+    P_BAND3,
 };
 
 static const char* s_fe_params[] = {
@@ -980,6 +981,7 @@ static const char* s_fe_params[] = {
     [P_ATTN]     = "attn_",
     [P_TXFILTER] = "txfilter_",
     [P_PA2]      = "pa2_",
+    [P_BAND3]    = "band3_",
     NULL,
 };
 
@@ -1038,8 +1040,8 @@ static int _fe_params_parse(usdr_pro_fe_t* fe, const char* params)
     memset(pd, 0, sizeof(pd));
     parse_params(params, ':', s_fe_params, pd, &fault);
     if (fault) {
-        USDR_LOG("PRFE", USDR_LOG_ERROR, "Unrecognized uSDR Pro front end option: `%s`; the options are %sNAME, %sNAME, %sDB, %sNAME and %sNAME\n",
-                 fault, s_fe_params[P_RX], s_fe_params[P_RXFILTER], s_fe_params[P_ATTN], s_fe_params[P_TXFILTER], s_fe_params[P_PA2]);
+        USDR_LOG("PRFE", USDR_LOG_ERROR, "Unrecognized uSDR Pro front end option: `%s`; the options are %sNAME, %sNAME, %sDB, %sNAME, %sNAME and %sNAME\n",
+                 fault, s_fe_params[P_RX], s_fe_params[P_RXFILTER], s_fe_params[P_ATTN], s_fe_params[P_TXFILTER], s_fe_params[P_PA2], s_fe_params[P_BAND3]);
         return -EINVAL;
     }
 
@@ -1084,7 +1086,17 @@ static int _fe_params_parse(usdr_pro_fe_t* fe, const char* params)
 
     names[TX_PA2_OPTS_BYPASS] = "BYPASS";
     names[TX_PA2_OPTS_ON] = "ON";
-    return _fe_param_opt(&pd[P_PA2], "second PA", names, TX_PA2_OPTS_ON + 1, false, &fe->tx_pa2);
+    res = _fe_param_opt(&pd[P_PA2], "second PA", names, TX_PA2_OPTS_ON + 1, false, &fe->tx_pa2);
+    if (res)
+        return res;
+
+    // BAND3 of the RX filter bank for an AUTO filter: in use, or the bypass in its place
+    uint8_t band3_bypass = fe->rx_band3_bypass ? 1 : 0;
+    names[0] = "ON";
+    names[1] = "BYPASS";
+    res = _fe_param_opt(&pd[P_BAND3], "BAND3", names, 2, false, &band3_bypass);
+    fe->rx_band3_bypass = (band3_bypass != 0);
+    return res;
 }
 
 int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const char* params,
@@ -1113,8 +1125,8 @@ int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const c
     // Every front end so far is rev 0. Clear it for a revision with the lines fixed
     fe->rffe_bus2_crossed = true;
 
-    // BAND3 of the RX filter bank does not work on rev 0, its footprint is wrong. Clear it once the
-    // filter is there, and give BAND3 its range in s_rx_filter_auto[] then
+    // BAND3 of the RX filter bank does not work on rev 0, its footprint is wrong: `band3_on` in the
+    // parameter for a front end with the filter reworked. Give BAND3 its range in s_rx_filter_auto[] then
     fe->rx_band3_bypass = true;
 
     // Nothing is set on the board with a parameter that is not understood

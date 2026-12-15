@@ -137,7 +137,7 @@ typedef struct usdr_pro_fe usdr_pro_fe_t;
 //
 // params is the value of the `usdrprofe` device parameter or NULL. It selects
 // the paths the front end comes up with:
-//   rx_NAME:rxfilter_NAME:attn_DB:txfilter_NAME:pa2_NAME
+//   rx_NAME:rxfilter_NAME:attn_DB:txfilter_NAME:pa2_NAME:band3_NAME
 // where NAME is a name of RX_PATH.IN, RX_PATH.FILTER, TX_PATH.FILTER and
 // TX_PATH.PA2 of usdr_pro_fe_usr.yaml in any case, and a TX filter is also
 // known by its part before the first `_` (b1, b3, b5). DB is the RX step
@@ -145,6 +145,9 @@ typedef struct usdr_pro_fe usdr_pro_fe_t;
 // set is AUTO for the receiver and for the TX filter, 0 dB, and BYPASS for the
 // second PA. An AUTO input follows the input the RFIC receives on, an AUTO
 // filter the frequency (usdr_pro_fe_rx_freq_set(), usdr_pro_fe_tx_freq_set()).
+// band3_bypass, the default, has an AUTO RX filter take BYPASS_LOW from 570 to
+// 800 MHz in place of BAND3, which does not work on a rev 0 front end;
+// band3_on leaves the table of the AUTO filters as it is.
 // -EINVAL for what is not understood
 int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const char* params,
                        usdr_pro_fe_rx_changed_t rx_changed, void* rx_changed_param, usdr_pro_fe_t* fe);
