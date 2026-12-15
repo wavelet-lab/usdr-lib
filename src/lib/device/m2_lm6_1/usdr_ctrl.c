@@ -445,6 +445,11 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
         return res;
     case USDR_TX_LO_CHANGED:
         _usdr_pwr_state(d, true, true);
+        if (d->has_pro_fe) {
+            // The TX filter for the new frequency, before the level is planned there
+            res = usdr_pro_fe_tx_freq_set(&d->pro_fe, d->tx_lo);
+        }
+        // fallthrough
     case USDR_TX_LNA_CHANGED:
         if (d->tx_rfic_path == USDR_TX_AUTO) {
             cfgidx = get_antenna_cfg_by_freq(d->tx_lo, d->cfg_auto_tx, USDR_MAX_TX_BANDS);

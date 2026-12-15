@@ -121,7 +121,8 @@ struct usdr_pro_fe {
     uint8_t rfic_rx;                   // Input the RFIC receives on
     uint8_t rfic_tx;                   // Output the RFIC transmits on
 
-    uint64_t rx_freq;                  // RX frequency, Hz, for a filter selected as AUTO; 0 while not set
+    uint64_t rx_freq;                  // RX and TX frequency, Hz, for the filters selected as AUTO; 0 while not set
+    uint64_t tx_freq;
 
     usdr_pro_fe_rx_changed_t rx_changed;
     void* rx_changed_param;
@@ -140,10 +141,10 @@ typedef struct usdr_pro_fe usdr_pro_fe_t;
 // TX_PATH.PA2 of usdr_pro_fe_usr.yaml in any case, and a TX filter is also
 // known by its part before the first `_` (b1, b3, b5). DB is the RX step
 // attenuator in dB: 0, 6, 12 or 18. Any of them may be left out. What is not
-// set is AUTO for the receiver, 0 dB, and BYPASS for the TX filter and for the
+// set is AUTO for the receiver and for the TX filter, 0 dB, and BYPASS for the
 // second PA. An AUTO input follows the input the RFIC receives on, an AUTO
-// filter the RX frequency (usdr_pro_fe_rx_freq_set()). -EINVAL for what is not
-// understood
+// filter the frequency (usdr_pro_fe_rx_freq_set(), usdr_pro_fe_tx_freq_set()).
+// -EINVAL for what is not understood
 int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const char* params,
                        usdr_pro_fe_rx_changed_t rx_changed, void* rx_changed_param, usdr_pro_fe_t* fe);
 int usdr_pro_fe_destroy(usdr_pro_fe_t* fe);
@@ -153,6 +154,11 @@ int usdr_pro_fe_destroy(usdr_pro_fe_t* fe);
 // for it and the switches are set. As this may be a filter to another RFIC
 // input, the device asks usdr_pro_fe_rfic_rx_needed() afterwards
 int usdr_pro_fe_rx_freq_set(usdr_pro_fe_t* fe, uint64_t freq);
+
+// The transmitter is tuned to freq (Hz). A TX filter selected as AUTO becomes
+// the one for it and the switches are set. Call it before a level or a gain is
+// planned at the new frequency: the plan counts the loss of the filter in use
+int usdr_pro_fe_tx_freq_set(usdr_pro_fe_t* fe, uint64_t freq);
 
 // RFIC input the selected RX path ends at, one of enum usdr_pro_fe_rfic_rx:
 // the one of the filter that is selected, or of the filter AUTO takes for the

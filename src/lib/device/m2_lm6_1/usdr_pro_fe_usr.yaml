@@ -65,6 +65,8 @@ x-rfic-rx-opts: &rfic-rx-opts
     0b01: H
     0b10: L
 
+# AUTO is the filter for the TX frequency, out of a table in the driver, and
+# BYPASS before a frequency is set
 x-tx-filter-opts: &tx-filter-opts
     0b0000: BYPASS
     0b0001: B1_200_300
@@ -76,6 +78,7 @@ x-tx-filter-opts: &tx-filter-opts
     0b0111: Z4
     0b1000: Z6
     0b1001: DISABLE
+    0b1111: AUTO
 
 x-tx-act-filter-opts: &tx-act-filter-opts
     0b0000: BYPASS
@@ -154,7 +157,7 @@ pages:
         fields:
           - bits: "3:0"
             name: FILTER
-            desc: Filter of the TX filter bank. Kept but not in use while the receiver input is TXLB
+            desc: Filter of the TX filter bank. AUTO follows the TX frequency. Kept but not in use while the receiver input is TXLB
             opts: *tx-filter-opts
 #
           - bits: "4"

@@ -340,6 +340,20 @@ static const fe_auto_filter_t s_rx_filter_auto[] = {
     { 0xffff, RX_FILTER_OPTS_BAND10 },
 };
 
+// TX: the filter that passes the frequency and takes the most of its 2nd and
+// 3rd harmonic, as measured on the same board, 240 to 3800 MHz. B1_200_300 is
+// not in it: its path passes nothing on that board. No filter takes the 2nd
+// harmonic below 290 MHz, and none takes both harmonics from 490 to 675 MHz
+static const fe_auto_filter_t s_tx_filter_auto[] = {
+    {    490, TX_FILTER_OPTS_Z6 },
+    {    565, TX_FILTER_OPTS_B3_440_715 },
+    {   1140, TX_FILTER_OPTS_Z1 },
+    {   1440, TX_FILTER_OPTS_B5_960_1428 },
+    {   2260, TX_FILTER_OPTS_Z2 },
+    {   3610, TX_FILTER_OPTS_Z3 },
+    { 0xffff, TX_FILTER_OPTS_Z4 },
+};
+
 enum {
     // Below it an AUTO input with an AUTO filter is left to the device, which takes the up-converter
     RX_AUTO_FILTER_FREQ_MIN = 230000000,
@@ -378,6 +392,7 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
     CHECK_CONSTANT_EQ(RX_IN_OPTS_DISABLE, RX_ACT_IN_OPTS_DISABLE);
     CHECK_CONSTANT_EQ(TX_FILTER_OPTS_BYPASS, TX_ACT_FILTER_OPTS_BYPASS);
     CHECK_CONSTANT_EQ(TX_FILTER_OPTS_DISABLE, TX_ACT_FILTER_OPTS_DISABLE);
+    CHECK_CONSTANT_EQ(TX_FILTER_OPTS_Z6, TX_ACT_FILTER_OPTS_Z6);
     CHECK_CONSTANT_EQ(RFIC_RX_OPTS_W, USDR_PRO_FE_RFIC_RX_W);
     CHECK_CONSTANT_EQ(RFIC_RX_OPTS_H, USDR_PRO_FE_RFIC_RX_H);
     CHECK_CONSTANT_EQ(RFIC_RX_OPTS_L, USDR_PRO_FE_RFIC_RX_L);
@@ -386,6 +401,7 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
 
     unsigned in = fe->rx_in;
     unsigned filter = fe->rx_filter;
+    unsigned tx_filter = fe->tx_filter;
     unsigned ends;
 
     if (in == RX_IN_OPTS_AUTO) {
@@ -401,12 +417,16 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
                  (fe->rfic_rx == USDR_PRO_FE_RFIC_RX_H) ? RX_FILTER_OPTS_BYPASS_HI : RX_FILTER_OPTS_BYPASS_LOW;
     }
 
+    if (tx_filter == TX_FILTER_OPTS_AUTO) {
+        tx_filter = fe->tx_freq ? _fe_auto_filter(s_tx_filter_auto, SIZEOF_ARRAY(s_tx_filter_auto), fe->tx_freq) : TX_FILTER_OPTS_BYPASS;
+    }
+
     ends = (in == RX_ACT_IN_OPTS_LF) ? USDR_PRO_FE_RFIC_RX_L : s_rx_filter[filter].rfic_rx;
 
     fe->rx_act_in = in;
     fe->rx_act_filter = filter;
     fe->rx_mismatch = (ends != USDR_PRO_FE_RFIC_RX_NONE) && (ends != fe->rfic_rx);
-    fe->tx_act_filter = (in == RX_ACT_IN_OPTS_TXLB) ? TX_ACT_FILTER_OPTS_LOOPBACK : fe->tx_filter;
+    fe->tx_act_filter = (in == RX_ACT_IN_OPTS_TXLB) ? TX_ACT_FILTER_OPTS_LOOPBACK : tx_filter;
 
     // No PA works into a filter bank that is closed
     fe->tx_act_pa1 = (fe->tx_act_filter != TX_ACT_FILTER_OPTS_DISABLE) && (fe->rfic_tx == USDR_PRO_FE_RFIC_TX_HIGH);
@@ -508,6 +528,16 @@ int usdr_pro_fe_rx_freq_set(usdr_pro_fe_t* fe, uint64_t freq)
 {
     fe->rx_freq = freq;
     if (fe->rx_filter != RX_FILTER_OPTS_AUTO)
+        return 0;
+
+    _fe_resolve(fe);
+    return _fe_apply(fe, false);
+}
+
+int usdr_pro_fe_tx_freq_set(usdr_pro_fe_t* fe, uint64_t freq)
+{
+    fe->tx_freq = freq;
+    if (fe->tx_filter != TX_FILTER_OPTS_AUTO)
         return 0;
 
     _fe_resolve(fe);
@@ -849,7 +879,7 @@ int usdr_pro_fe_usr_reg_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value)
         break;
     case TX_PATH:
         filter = GET_USDR_PRO_FE_USR_TX_PATH_FILTER(data);
-        if (filter > TX_FILTER_OPTS_DISABLE || (data & ~(TX_PATH_FILTER_MSK | TX_PATH_PA2_MSK)))
+        if ((filter > TX_FILTER_OPTS_DISABLE && filter != TX_FILTER_OPTS_AUTO) || (data & ~(TX_PATH_FILTER_MSK | TX_PATH_PA2_MSK)))
             return -EINVAL;
 
         fe->tx_filter = filter;
@@ -1027,12 +1057,16 @@ static int _fe_params_parse(usdr_pro_fe_t* fe, const char* params)
     if (res)
         return res;
 
+    // AUTO has its own number in TX_PATH.FILTER and goes after the last of the others here
+    uint8_t tx_filter = (fe->tx_filter == TX_FILTER_OPTS_AUTO) ? TX_FILTER_OPTS_DISABLE + 1 : fe->tx_filter;
     for (unsigned i = TX_FILTER_OPTS_BYPASS; i <= TX_FILTER_OPTS_DISABLE; i++) {
         names[i] = s_tx_filter[i].name;
     }
-    res = _fe_param_opt(&pd[P_TXFILTER], "TX filter", names, TX_FILTER_OPTS_DISABLE + 1, true, &fe->tx_filter);
+    names[TX_FILTER_OPTS_DISABLE + 1] = "AUTO";
+    res = _fe_param_opt(&pd[P_TXFILTER], "TX filter", names, TX_FILTER_OPTS_DISABLE + 2, true, &tx_filter);
     if (res)
         return res;
+    fe->tx_filter = (tx_filter > TX_FILTER_OPTS_DISABLE) ? TX_FILTER_OPTS_AUTO : tx_filter;
 
     names[TX_PA2_OPTS_BYPASS] = "BYPASS";
     names[TX_PA2_OPTS_ON] = "ON";
@@ -1057,7 +1091,7 @@ int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const c
     fe->rx_in = RX_IN_OPTS_AUTO;
     fe->rx_filter = RX_FILTER_OPTS_AUTO;
     fe->rx_attn_sel = RX_ATTN_OPTS_0DB;
-    fe->tx_filter = TX_FILTER_OPTS_BYPASS;
+    fe->tx_filter = TX_FILTER_OPTS_AUTO;
     fe->tx_pa2 = TX_PA2_OPTS_BYPASS;
     fe->rfic_rx = USDR_PRO_FE_RFIC_RX_W;
     fe->rfic_tx = USDR_PRO_FE_RFIC_TX_LOW;
