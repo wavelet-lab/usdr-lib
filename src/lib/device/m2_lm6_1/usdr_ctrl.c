@@ -712,6 +712,22 @@ int usdr_set_samplerate_ex(struct usdr_dev *d,
         if (ind >= SIZEOF_ARRAY(int_dec_x))
             ind = SIZEOF_ARRAY(int_dec_x) - 1;
 
+        // A converter rate that is asked for takes the decimation it needs, when the DSP has that one
+        unsigned convclk = adcclk ? adcclk : dacclk;
+        if (convclk) {
+            unsigned i;
+            for (i = 0; i < SIZEOF_ARRAY(int_dec_x); i++) {
+                if (rate * int_dec_x[i] == convclk)
+                    break;
+            }
+            if (i < SIZEOF_ARRAY(int_dec_x)) {
+                ind = i;
+            } else {
+                USDR_LOG("UDEV", USDR_LOG_WARNING, "%s: converter rate %u is not the sample rate %u times 1, 2, 4, 8, 16 or 32; %u is used\n",
+                         lowlevel_get_devname(dev), convclk, rate, rate * int_dec_x[ind]);
+            }
+        }
+
         rate *= int_dec_x[ind];
         nfo.out = rate << 1;
     }
