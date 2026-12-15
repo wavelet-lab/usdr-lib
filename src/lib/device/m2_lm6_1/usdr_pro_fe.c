@@ -62,6 +62,15 @@ enum {
     IGPO_TXPAFE_CTRL_OVERRIDE = 0x80,
 };
 
+// Internal GPO of the FPGA for a fault of the rev 0 front end, which has SCLK
+// and SDATA crossed at the SKY13638 on RFFE bus 2: its bit 0 swaps the pins of
+// RFFE_SCLK and RFFE_SDATA2. The other three buses have no clock meanwhile, so
+// it is set only for the time of an access to that bus
+enum {
+    IGPO_RFFE_CTRL = 13,
+    IGPO_RFFE_CTRL_SWAP_SDATA2 = 0x01,
+};
+
 // The two of these lines that are pins of the GPIO core can be read there
 enum tx_gpios {
     GPIO_TX_BAND_SWITCH = GPIO4,
@@ -74,6 +83,9 @@ enum fe_switches {
     SW_TX_FB_IN  = 1,
     SW_RX_FB_OUT = 2,
     SW_RX_FB_IN  = 3,
+
+    // The bus with SCLK and SDATA crossed on a rev 0 front end
+    SW_RFFE_CROSSED = SW_RX_FB_OUT,
 };
 
 enum {
@@ -185,6 +197,52 @@ static lsopaddr_t _fe_sw_addr(unsigned bus)
     return MAKE_LSOP_RFFE_ADDR(RFFE_INSTANCE, bus, SKY13638_USID_DEFAULT, 0);
 }
 
+static bool _fe_rffe_crossed(const usdr_pro_fe_t* fe, unsigned bus)
+{
+    return fe->rffe_bus2_crossed && bus == SW_RFFE_CROSSED;
+}
+
+// A write returns before its sequence is on the bus and a read does not, and the
+// core runs them in order: after a read of anything every sequence before it is over.
+// No answer to the read is as good
+static int _fe_rffe_sync(usdr_pro_fe_t* fe, unsigned bus)
+{
+    uint8_t dummy = 0;
+    int res = sky13638_reg_get(fe->dev, fe->subdev, _fe_sw_addr(bus), SKY13638_PRODUCT_ID_REG, &dummy);
+    return (res == -EIO) ? 0 : res;
+}
+
+// Every access to a SKY13638 is between _fe_rffe_begin() and _fe_rffe_end(). They
+// do something only for the crossed bus of a rev 0 front end: the pins are swapped
+// for the time of the access. A write still on its way to another bus would lose
+// its clock, so it is waited for first
+static int _fe_rffe_begin(usdr_pro_fe_t* fe, unsigned bus)
+{
+    int res;
+    if (!_fe_rffe_crossed(fe, bus))
+        return 0;
+
+    res = _fe_rffe_sync(fe, SW_TX_FB_OUT);
+    return res ? res : dev_gpo_set(fe->dev, IGPO_RFFE_CTRL, IGPO_RFFE_CTRL_SWAP_SDATA2);
+}
+
+// res is the result of the access and of _fe_rffe_begin(), the first error is
+// returned. After a write (wrote) the pins go back only when it is over
+static int _fe_rffe_end(usdr_pro_fe_t* fe, unsigned bus, bool wrote, int res)
+{
+    int r;
+    if (!_fe_rffe_crossed(fe, bus))
+        return res;
+
+    if (wrote) {
+        r = _fe_rffe_sync(fe, bus);
+        res = res ? res : r;
+    }
+
+    r = dev_gpo_set(fe->dev, IGPO_RFFE_CTRL, 0);
+    return res ? res : r;
+}
+
 static int _fe_rffe_pins(usdr_pro_fe_t* fe, bool rffe)
 {
     unsigned cfg = rffe ? GPIO_CFG_ALT0 : GPIO_CFG_IN;
@@ -249,7 +307,9 @@ static int _fe_sw_set(usdr_pro_fe_t* fe, unsigned bus, unsigned value)
     if (!fe->rffe)
         return -ENODEV;
 
-    res = sky13638_antenna_set(fe->dev, fe->subdev, _fe_sw_addr(bus), value);
+    res = _fe_rffe_begin(fe, bus);
+    res = res ? res : sky13638_antenna_set(fe->dev, fe->subdev, _fe_sw_addr(bus), value);
+    res = _fe_rffe_end(fe, bus, true, res);
     if (res)
         return res;
 
@@ -659,7 +719,9 @@ int usdr_pro_fe_exp_reg_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value)
     if (!fe->rffe)
         return -ENODEV;
 
-    res = sky13638_antenna_get(fe->dev, fe->subdev, _fe_sw_addr(bus), &out);
+    res = _fe_rffe_begin(fe, bus);
+    res = res ? res : sky13638_antenna_get(fe->dev, fe->subdev, _fe_sw_addr(bus), &out);
+    res = _fe_rffe_end(fe, bus, false, res);
     if (res)
         return res;
 
@@ -773,7 +835,9 @@ static int _fe_switches_init(usdr_pro_fe_t* fe)
     fe->sw_found = 0;
 
     for (unsigned bus = 0; bus < USDR_PRO_FE_SWITCHES; bus++) {
-        res = sky13638_check(fe->dev, fe->subdev, _fe_sw_addr(bus));
+        res = _fe_rffe_begin(fe, bus);
+        res = res ? res : sky13638_check(fe->dev, fe->subdev, _fe_sw_addr(bus));
+        res = _fe_rffe_end(fe, bus, false, res);
         if (res == 0) {
             fe->sw_found |= (1u << bus);
             USDR_LOG("PRFE", USDR_LOG_INFO, "RFFE bus %d: SKY13638 found, %s\n", bus, s_sw_name[bus]);
@@ -790,7 +854,9 @@ static int _fe_switches_init(usdr_pro_fe_t* fe)
 
     // A write is not acknowledged, so it goes to the buses with no answer as well
     for (unsigned bus = 0; bus < USDR_PRO_FE_SWITCHES; bus++) {
-        res = sky13638_reg_set(fe->dev, fe->subdev, _fe_sw_addr(bus), SKY13638_PM_TRIGGER, SKY13638_PM_NO_TRIGGERS);
+        res = _fe_rffe_begin(fe, bus);
+        res = res ? res : sky13638_reg_set(fe->dev, fe->subdev, _fe_sw_addr(bus), SKY13638_PM_TRIGGER, SKY13638_PM_NO_TRIGGERS);
+        res = _fe_rffe_end(fe, bus, true, res);
         if (res)
             return res;
     }
@@ -940,6 +1006,9 @@ int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const c
     fe->rfic_rx = USDR_PRO_FE_RFIC_RX_W;
     fe->rfic_tx = USDR_PRO_FE_RFIC_TX_LOW;
 
+    // Every front end so far is rev 0. Clear it for a revision with the lines fixed
+    fe->rffe_bus2_crossed = true;
+
     // Nothing is set on the board with a parameter that is not understood
     res = _fe_params_parse(fe, params);
     if (res)
@@ -968,6 +1037,7 @@ failed:
     USDR_LOG("PRFE", USDR_LOG_WARNING, "uSDR Pro front end initialization failed: %d\n", res);
     dev_gpo_set(dev, IGPO_ATTN_CTRL, 0);
     dev_gpo_set(dev, IGPO_TXPAFE_CTRL, IGPO_TXPAFE_CTRL_OVERRIDE | TX_GPIO_PA1_DIS_MSK | TX_GPIO_SEL_PA2_DIS_MSK);
+    dev_gpo_set(dev, IGPO_RFFE_CTRL, 0);
     _fe_rffe_pins(fe, false);
     return res;
 }

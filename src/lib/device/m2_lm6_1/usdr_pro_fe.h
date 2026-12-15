@@ -33,6 +33,12 @@
 // IGPO_TXPAFE_CTRL register, whatever the functions of these pins are set to;
 // they stay driven, with both PA off, after usdr_pro_fe_destroy().
 //
+// Rev 0 of the front end has SCLK and SDATA crossed at the SKY13638 on RFFE
+// bus 2. While rffe_bus2_crossed is set the FPGA swaps the two pins for every
+// access to that bus (IGPO_RFFE_CTRL) and puts them back once the access is
+// over; a write is followed by a dummy read for that, as only a read waits for
+// the bus.
+//
 // TX level: the level of a CW tone at the antenna port is known from a
 // calibration (usdr_pro_fe_txcal.h) for both outputs of the RFIC, with and
 // without the second PA, at every TX gain of the RFIC. The usdr_pro_fe_tx_*()
@@ -88,6 +94,7 @@ struct usdr_pro_fe {
     lsopaddr_t i2c_exp;
 
     bool rffe;                         // The RFFE core answers
+    bool rffe_bus2_crossed;            // Rev 0 fault: SCLK and SDATA are crossed at the SKY13638 on RFFE bus 2
     uint8_t sw_found;                  // SKY13638 found, a bit for each RFFE bus
 
     // What the chips hold
