@@ -324,16 +324,19 @@ struct fe_auto_filter {
 };
 typedef struct fe_auto_filter fe_auto_filter_t;
 
-// RX: at every frequency the filter with the highest level, as measured on one
-// rev. 3 board with a rev. 0 front end, 230 to 3850 MHz. BAND3 is not in it: it
-// has no pass band on that revision. BAND5 is not either, BAND4 is above it
-// everywhere. BAND6 keeps 1490 to 1560 MHz, where BAND7 is 0.1 dB above it.
-// Between 2240 and 2720 MHz the filters lose 3 to 6 dB against the bypass,
-// which is the one to select for sensitivity there
+// RX, as measured on one rev. 3 board, 230 to 3850 MHz: at every frequency the
+// filter with the highest level, but for BAND5. That one is 2 to 4 dB under
+// BAND3 and BAND6 over its pass band and is taken there for its rejection:
+// 40 dB from 660 MHz down and from 1420 MHz up, where BAND3 has 20 dB at 400
+// and at 1225 MHz. BAND4 is under BAND3 everywhere and is not in the table.
+// BAND6 keeps 1490 to 1560 MHz, where BAND7 is 0.1 dB above it. Between 2240
+// and 2720 MHz the filters lose 3 to 6 dB against the bypass, which is the one
+// to select for sensitivity there
 static const fe_auto_filter_t s_rx_filter_auto[] = {
     {    300, RX_FILTER_OPTS_BAND1 },
-    {    615, RX_FILTER_OPTS_BAND2 },
-    {   1045, RX_FILTER_OPTS_BAND4 },
+    {    535, RX_FILTER_OPTS_BAND2 },
+    {    825, RX_FILTER_OPTS_BAND3 },
+    {   1225, RX_FILTER_OPTS_BAND5 },
     {   1765, RX_FILTER_OPTS_BAND6 },
     {   2565, RX_FILTER_OPTS_BAND7 },
     {   3070, RX_FILTER_OPTS_BAND8 },
@@ -358,7 +361,8 @@ enum {
     // Below it an AUTO input with an AUTO filter is left to the device, which takes the up-converter
     RX_AUTO_FILTER_FREQ_MIN = 230000000,
 
-    // Where BAND3 is missed: with it out, BAND2 and BAND4 lose 3 to 9 dB against the bypass here
+    // Where BAND3 is missed on a front end that has it not working: BAND2 has lost 3 dB at the first
+    // of them and no other filter passes below the second, so the bypass is taken in between
     RX_BAND3_GAP_FIRST_MHZ = 570,
     RX_BAND3_GAP_END_MHZ   = 800,
 };
@@ -377,10 +381,14 @@ static unsigned _fe_auto_filter(const fe_auto_filter_t* table, unsigned count, u
 static unsigned _fe_rx_filter_auto(const usdr_pro_fe_t* fe, uint64_t freq)
 {
     uint64_t mhz = freq / 1000000;
-    if (fe->rx_band3_bypass && mhz >= RX_BAND3_GAP_FIRST_MHZ && mhz < RX_BAND3_GAP_END_MHZ)
-        return RX_FILTER_OPTS_BYPASS_LOW;
+    unsigned filter = _fe_auto_filter(s_rx_filter_auto, SIZEOF_ARRAY(s_rx_filter_auto), freq);
 
-    return _fe_auto_filter(s_rx_filter_auto, SIZEOF_ARRAY(s_rx_filter_auto), freq);
+    if (fe->rx_band3_bypass && filter == RX_FILTER_OPTS_BAND3) {
+        // Its neighbours in the table as far as they go, the bypass in between
+        filter = (mhz < RX_BAND3_GAP_FIRST_MHZ) ? RX_FILTER_OPTS_BAND2 :
+                 (mhz < RX_BAND3_GAP_END_MHZ) ? RX_FILTER_OPTS_BYPASS_LOW : RX_FILTER_OPTS_BAND5;
+    }
+    return filter;
 }
 
 unsigned usdr_pro_fe_rfic_rx_needed(const usdr_pro_fe_t* fe)
@@ -1125,9 +1133,9 @@ int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const c
     // Every front end so far is rev 0. Clear it for a revision with the lines fixed
     fe->rffe_bus2_crossed = true;
 
-    // BAND3 of the RX filter bank does not work on rev 0, its footprint is wrong: `band3_on` in the
-    // parameter for a front end with the filter reworked. Give BAND3 its range in s_rx_filter_auto[] then
-    fe->rx_band3_bypass = true;
+    // BAND3 of the RX filter bank is taken as working. On a rev 0 front end it works only after a
+    // rework, its footprint is wrong: `band3_bypass` in the parameter is for one without it
+    fe->rx_band3_bypass = false;
 
     // Nothing is set on the board with a parameter that is not understood
     res = _fe_params_parse(fe, params);

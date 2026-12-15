@@ -123,7 +123,7 @@ struct usdr_pro_fe {
 
     uint64_t rx_freq;                  // RX and TX frequency, Hz, for the filters selected as AUTO; 0 while not set
     uint64_t tx_freq;
-    bool rx_band3_bypass;              // Rev 0 fault: BAND3 does not work. An AUTO RX filter is BYPASS_LOW over its range, 570 to 800 MHz
+    bool rx_band3_bypass;              // BAND3 does not work (rev 0 before its rework): an AUTO RX filter is BYPASS_LOW from 570 to 800 MHz
 
     usdr_pro_fe_rx_changed_t rx_changed;
     void* rx_changed_param;
@@ -145,9 +145,9 @@ typedef struct usdr_pro_fe usdr_pro_fe_t;
 // set is AUTO for the receiver and for the TX filter, 0 dB, and BYPASS for the
 // second PA. An AUTO input follows the input the RFIC receives on, an AUTO
 // filter the frequency (usdr_pro_fe_rx_freq_set(), usdr_pro_fe_tx_freq_set()).
-// band3_bypass, the default, has an AUTO RX filter take BYPASS_LOW from 570 to
-// 800 MHz in place of BAND3, which does not work on a rev 0 front end;
-// band3_on leaves the table of the AUTO filters as it is.
+// band3_bypass is for a rev 0 front end with BAND3 of the RX filter bank not
+// reworked: an AUTO filter then is BYPASS_LOW from 570 to 800 MHz, with BAND2
+// below and BAND5 above; band3_on is what it is without the option.
 // -EINVAL for what is not understood
 int usdr_pro_fe_create(lldev_t dev, subdev_t subdev, lsopaddr_t i2c_exp, const char* params,
                        usdr_pro_fe_rx_changed_t rx_changed, void* rx_changed_param, usdr_pro_fe_t* fe);
