@@ -417,11 +417,16 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
     switch (t) {
     case USDR_RX_LO_CHANGED:
         _usdr_pwr_state(d, false, true);
+        if (d->has_pro_fe) {
+            // The front end takes its filter for the new frequency. It may end at another RFIC input, asked for below
+            res = usdr_pro_fe_rx_freq_set(&d->pro_fe, d->rx_lo);
+        }
+        // fallthrough
     case USDR_RX_LNA_CHANGED:
         if (d->rx_rfic_path == USDR_RX_AUTO) {
             cfgidx = get_antenna_cfg_by_freq(d->rx_lo, d->cfg_auto_rx, USDR_MAX_RX_BANDS);
             if (d->has_pro_fe) {
-                // A filter selected in the Pro front end ends at one RFIC input, whatever the frequency is
+                // The filter of the Pro front end, selected or taken for the frequency, ends at one RFIC input
                 unsigned fe_rx = usdr_pro_fe_rfic_rx_needed(&d->pro_fe);
                 unsigned fe_band = (fe_rx == USDR_PRO_FE_RFIC_RX_W) ? RXPATH_LNA1 :
                                    (fe_rx == USDR_PRO_FE_RFIC_RX_H) ? RXPATH_LNA2 : RXPATH_LNA3;

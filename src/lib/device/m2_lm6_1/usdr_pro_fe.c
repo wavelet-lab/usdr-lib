@@ -317,6 +317,44 @@ static int _fe_sw_set(usdr_pro_fe_t* fe, unsigned bus, unsigned value)
     return 0;
 }
 
+// The filter an AUTO selection takes: the first entry with the frequency below its limit
+struct fe_auto_filter {
+    uint16_t below_mhz;
+    uint8_t filter;
+};
+typedef struct fe_auto_filter fe_auto_filter_t;
+
+// RX: at every frequency the filter with the highest level, as measured on one
+// rev. 3 board with a rev. 0 front end, 230 to 3850 MHz. BAND3 is not in it: it
+// has no pass band on that revision. BAND5 is not either, BAND4 is above it
+// everywhere. BAND6 keeps 1490 to 1560 MHz, where BAND7 is 0.1 dB above it.
+// Between 570 and 880 MHz and between 2240 and 2720 MHz the filters lose 3 to
+// 9 dB against the bypass, which is the one to select for sensitivity there
+static const fe_auto_filter_t s_rx_filter_auto[] = {
+    {    300, RX_FILTER_OPTS_BAND1 },
+    {    615, RX_FILTER_OPTS_BAND2 },
+    {   1045, RX_FILTER_OPTS_BAND4 },
+    {   1765, RX_FILTER_OPTS_BAND6 },
+    {   2565, RX_FILTER_OPTS_BAND7 },
+    {   3070, RX_FILTER_OPTS_BAND8 },
+    { 0xffff, RX_FILTER_OPTS_BAND10 },
+};
+
+enum {
+    // Below it an AUTO input with an AUTO filter is left to the device, which takes the up-converter
+    RX_AUTO_FILTER_FREQ_MIN = 230000000,
+};
+
+static unsigned _fe_auto_filter(const fe_auto_filter_t* table, unsigned count, uint64_t freq)
+{
+    uint64_t mhz = freq / 1000000;
+    for (unsigned i = 0; i + 1 < count; i++) {
+        if (mhz < table[i].below_mhz)
+            return table[i].filter;
+    }
+    return table[count - 1].filter;
+}
+
 unsigned usdr_pro_fe_rfic_rx_needed(const usdr_pro_fe_t* fe)
 {
     switch (fe->rx_in) {
@@ -324,7 +362,12 @@ unsigned usdr_pro_fe_rfic_rx_needed(const usdr_pro_fe_t* fe)
     case RX_IN_OPTS_DISABLE: return USDR_PRO_FE_RFIC_RX_NONE;
     }
 
-    return (fe->rx_filter == RX_FILTER_OPTS_AUTO) ? USDR_PRO_FE_RFIC_RX_NONE : s_rx_filter[fe->rx_filter].rfic_rx;
+    if (fe->rx_filter != RX_FILTER_OPTS_AUTO)
+        return s_rx_filter[fe->rx_filter].rfic_rx;
+    if (fe->rx_freq == 0 || (fe->rx_in == RX_IN_OPTS_AUTO && fe->rx_freq < RX_AUTO_FILTER_FREQ_MIN))
+        return USDR_PRO_FE_RFIC_RX_NONE;
+
+    return s_rx_filter[_fe_auto_filter(s_rx_filter_auto, SIZEOF_ARRAY(s_rx_filter_auto), fe->rx_freq)].rfic_rx;
 }
 
 // The paths in use out of what is selected and of the input the RFIC receives on
@@ -352,7 +395,10 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
     if (!s_rx_in[in].filter) {
         filter = RX_FILTER_NONE;
     } else if (filter == RX_FILTER_OPTS_AUTO) {
-        filter = (fe->rfic_rx == USDR_PRO_FE_RFIC_RX_H) ? RX_FILTER_OPTS_BYPASS_HI : RX_FILTER_OPTS_BYPASS_LOW;
+        // The filter for the frequency, when it ends at the RFIC input in use; the bypass that ends there otherwise
+        unsigned byfreq = fe->rx_freq ? _fe_auto_filter(s_rx_filter_auto, SIZEOF_ARRAY(s_rx_filter_auto), fe->rx_freq) : RX_FILTER_NONE;
+        filter = (s_rx_filter[byfreq].rfic_rx == fe->rfic_rx) ? byfreq :
+                 (fe->rfic_rx == USDR_PRO_FE_RFIC_RX_H) ? RX_FILTER_OPTS_BYPASS_HI : RX_FILTER_OPTS_BYPASS_LOW;
     }
 
     ends = (in == RX_ACT_IN_OPTS_LF) ? USDR_PRO_FE_RFIC_RX_L : s_rx_filter[filter].rfic_rx;
@@ -454,6 +500,16 @@ int usdr_pro_fe_rfic_tx_set(usdr_pro_fe_t* fe, unsigned rfic_tx)
         return -EINVAL;
 
     fe->rfic_tx = rfic_tx;
+    _fe_resolve(fe);
+    return _fe_apply(fe, false);
+}
+
+int usdr_pro_fe_rx_freq_set(usdr_pro_fe_t* fe, uint64_t freq)
+{
+    fe->rx_freq = freq;
+    if (fe->rx_filter != RX_FILTER_OPTS_AUTO)
+        return 0;
+
     _fe_resolve(fe);
     return _fe_apply(fe, false);
 }
