@@ -123,6 +123,7 @@ struct usdr_pro_fe {
 
     uint64_t rx_freq;                  // RX and TX frequency, Hz, for the filters selected as AUTO; 0 while not set
     uint64_t tx_freq;
+    bool rx_band3_bypass;              // Rev 0 fault: BAND3 does not work. An AUTO RX filter is BYPASS_LOW over its range, 570 to 800 MHz
 
     usdr_pro_fe_rx_changed_t rx_changed;
     void* rx_changed_param;

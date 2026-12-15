@@ -28,10 +28,11 @@ x-rx-in-opts: &rx-in-opts
     0b100: TXLB
     0b101: DISABLE
 
-# AUTO is the filter for the RX frequency, out of a table in the driver. Before
-# a frequency is set, and when that filter does not end at the RFIC input in
-# use, it is the bypass that ends there. As the filter in use AUTO stands for
-# no filter: the filter bank is not in the path
+# AUTO is the filter for the RX frequency, out of a table in the driver; on the
+# rev 0 front end, where BAND3 does not work, it is BYPASS_LOW from 570 to
+# 800 MHz. Before a frequency is set, and when that filter does not end at the
+# RFIC input in use, it is the bypass that ends there. As the filter in use
+# AUTO stands for no filter: the filter bank is not in the path
 x-rx-filter-opts: &rx-filter-opts
     0b0000: AUTO
     0b0001: BYPASS_LOW
