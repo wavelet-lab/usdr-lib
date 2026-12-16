@@ -1299,6 +1299,14 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref, const char* pr
             res = usdr_pro_fe_create(dev, d->subdev, I2C_BUS_GPIO_EXP, pro_fe_params,
                                      &_usdr_pro_fe_rx_changed, d, &d->pro_fe);
             d->has_pro_fe = (res == 0);
+
+            if (d->has_pro_fe) {
+                // USDR PRO switchover is better at 2100
+                d->cfg_auto_tx[0].stop_freq = 2100e6;
+
+                // USDR PRO switchover is better at 2570 between Band7 and Band8
+                d->cfg_auto_rx[1].stop_freq = 2570e6;
+            }
         }
     }
 
