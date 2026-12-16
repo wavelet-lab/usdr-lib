@@ -83,6 +83,8 @@ int lms6002d_create(lldev_t dev, unsigned subdev, unsigned lsaddr, struct lms600
     out->rxpll_vco_div_bufsel = (uint8_t)MAKE_LMS6002D_RXPLL_VCO_DIV_BUFSEL(0, 0, 1);
     out->rfe_in1sel_dci = (uint8_t)MAKE_LMS6002D_RFE_IN1SEL_DCI(1, 0);
     out->rfe_gain_lna_sel = 0xc0;
+    // Reset value of the chip: mixer LO bias at its default, no termination on the mixer's external input, LNA3 fine gain 0
+    out->rfe_lomix_glna3 = (uint8_t)MAKE_LMS6002D_RFE_LOMIX_GLNA3(RFE_LOMIX_GLNA3_LOBN_MIX_DEFAULT, RFE_LOMIX_GLNA3_RINEN_MIX_INACTIVE, 0);
     out->trf_pa_ctrl = (uint8_t)MAKE_LMS6002D_TRF_PA_CTRL(0, 0);
     out->trf_vga1_gain = (uint8_t)GET_LMS6002D_TRF_VGA1GAIN_VGA1GAIN(21);
 
@@ -577,10 +579,26 @@ int lms6002d_set_rx_extterm(lms6002d_state_t* obj, bool extterm)
 {
     // IN1SEL_MIX shares its register with the RX I DC offset, which has to stay as it was set
     SET_LMS6002D_RFE_IN1SEL_DCI_IN1SEL_MIX(obj->rfe_in1sel_dci, extterm ? 0 : 1);
+    // RINEN_MIX shares its register with the mixer LO bias (LOBN_MIX) and the LNA3 fine gain: only the termination changes
+    SET_LMS6002D_RFE_LOMIX_GLNA3_RINEN_MIX(obj->rfe_lomix_glna3,
+                                           extterm ? RFE_LOMIX_GLNA3_RINEN_MIX_ACTIVE : RFE_LOMIX_GLNA3_RINEN_MIX_INACTIVE);
 
     uint16_t regs[] = {
         MAKE_LMS6002D_REG_WR(RFE_IN1SEL_DCI, obj->rfe_in1sel_dci),
-        0x8000 | 0x7c00 | (extterm ? 4 : 0), // RINEN_MIX_RXFE
+        MAKE_LMS6002D_REG_WR(RFE_LOMIX_GLNA3, obj->rfe_lomix_glna3),
+    };
+
+    return lms6002d_spi_post(obj, regs, SIZEOF_ARRAY(regs));
+}
+
+int lms6002d_set_rx_lna_load(lms6002d_state_t* obj, unsigned rdlint, unsigned lobn)
+{
+    // LOBN_MIX shares its register with RINEN_MIX and the LNA3 fine gain, which stay as they are
+    SET_LMS6002D_RFE_LOMIX_GLNA3_LOBN_MIX(obj->rfe_lomix_glna3, lobn);
+
+    uint16_t regs[] = {
+        MAKE_LMS6002D_RFE_RDLINT_LNA(rdlint),
+        MAKE_LMS6002D_REG_WR(RFE_LOMIX_GLNA3, obj->rfe_lomix_glna3),
     };
 
     return lms6002d_spi_post(obj, regs, SIZEOF_ARRAY(regs));

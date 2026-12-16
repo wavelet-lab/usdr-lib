@@ -1330,9 +1330,16 @@ pages:
           - name: LOBN_MIX
             bits: '6:3'
             desc: Tweak for the LO bias of the mixer for optimum linearity; 0000 - minimum bias voltage; 0011 - (default); 1111 - maximum bias voltage
+            opts:
+                0b0000: MIN
+                0b0011: DEFAULT
+                0b1111: MAX
           - name: RINEN_MIX
             bits: '2'
             desc: Termination resistor on external mixer input enable; 1 - Active; 0 - Inactive (default)
+            opts:
+                0b0: INACTIVE
+                0b1: ACTIVE
           - name: G_FINE_LNA3
             bits: '1:0'
             desc: LNA3 fine gain adjustmen, LSB=1dB
