@@ -330,7 +330,7 @@ int main(int argc, char** argv)
         uint8_t serial[SERIAL_VOLUME_SIZE];
         const uint8_t *serial_data;
         size_t serial_size;
-        static const char serial_name[11] = "SERIAL     ";
+        static const char serial_name[FAT12_DIR_NAME_SIZE] = "SERIAL     ";
         if (no_device || flash_capacity < SERIAL_VOLUME_SIZE) {
             fprintf(stderr, "Flash capacity is unavailable for serial read\n");
             return 2;
