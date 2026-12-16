@@ -131,85 +131,277 @@ enum sigtype {
     USDR_SAMPLERATE_CHANGED,
 };
 
+// Gain steps of the RX LNA codes GAIN_RX_AUTO takes in turn, in 0.1 dB, against the RX frequency in MHz (at the antenna port):
+// step1_10db from the first code to the second, step2_10db from the second to the third. One table per RFIC input, since
+// LNA1, LNA2 and LNA3 differ, and LNA1 with each of its loads (see _usdr_rx_lna_load_update())
 struct gain_interpolator_lut {
     uint16_t freqmhz;
-    uint8_t lna1_10db;
-    uint8_t lna2_10db;
+    uint8_t step1_10db;
+    uint8_t step2_10db;
 };
 
-// LUT for RX LNA1/LNA2
-static struct gain_interpolator_lut s_lna_gains[] = {
-    { 230, 203, 51 },
-    { 240, 200, 45 },
-    { 250, 201, 42 },
-    { 275, 188, 67 },
-    { 300, 167, 101 },
-    { 325, 172, 100 },
-    { 350, 184, 88 },
-    { 375, 188, 82 },
-    { 400, 188, 79 },
-    { 425, 187, 77 },
-    { 450, 185, 76 },
-    { 475, 182, 75 },
-    { 500, 181, 74 },
-    { 600, 177, 71 },
-    { 700, 172, 68 },
-    { 800, 162, 66 },
-    { 900, 155, 64 },
-    { 1000, 152, 61 },
-    { 1100, 143, 60 },
-    { 1200, 134, 59 },
-    { 1300, 129, 58 },
-    { 1400, 119, 58 },
-    { 1500, 108, 58 },
-    { 1600, 103, 56 },
-    { 1700, 99, 55 },
-    { 1800, 89, 55 },
-    { 1900, 86, 54 },
-    { 2000, 88, 53 },
-    { 2100, 82, 53 },
-    { 2200, 80, 51 },
-    { 2300, 85, 51 },
-    { 2400, 78, 52 },
-    { 2500, 70, 51 },
-    { 2600, 70, 51 },
-    { 2700, 61, 52 },
-    { 2800, 68, 52 },
-    { 2900, 62, 50 },
-    { 3000, 62, 50 },
-    { 3100, 57, 50 },
-    { 3200, 48, 49 },
-    { 3300, 51, 48 },
-    { 3400, 48, 48 },
-    { 3500, 42, 48 },
-    { 3600, 46, 47 },
-    { 3700, 47, 46 },
-    { 3800, 42, 45 },
-    { 3850, 43, 45 },
+// W and H: G_LNA bypass -> mid -> max, measured on a uSDR rev3 without the Pro front end with a -65 dBm tone on the RF port
+// (usdr_pro_fe_rx_data/lnasteps.py and lnasteptab.py)
+// LNA1 (W), the chip's LNA load (RDLINT_LNA 0x37, LOBN_MIX 3): bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_w[] = {
+    { 230, 179, 54 },
+    { 250, 177, 74 },
+    { 275, 176, 92 },
+    { 300, 179, 82 },
+    { 325, 176, 84 },
+    { 350, 171, 79 },
+    { 375, 168, 79 },
+    { 400, 168, 77 },
+    { 425, 168, 76 },
+    { 450, 170, 74 },
+    { 475, 181, 76 },
+    { 500, 183, 73 },
+    { 600, 184, 59 },
+    { 700, 165, 60 },
+    { 800, 142, 62 },
+    { 900, 132, 62 },
+    { 1000, 140, 57 },
+    { 1100, 152, 50 },
+    { 1200, 143, 51 },
+    { 1300, 120, 54 },
+    { 1400, 108, 54 },
+    { 1500, 100, 53 },
+    { 1600, 94, 52 },
+    { 1700, 109, 47 },
+    { 1800, 111, 47 },
+    { 1900, 86, 51 },
+    { 2000, 62, 51 },
+    { 2100, 68, 48 },
+    { 2200, 95, 44 },
+    { 2300, 99, 43 },
+    { 2400, 86, 46 },
+    { 2500, 73, 48 },
+    { 2600, 62, 49 },
+    { 2700, 50, 47 },
+    { 2800, 63, 45 },
+    { 2900, 62, 47 },
+    { 3000, 47, 48 },
+    { 3100, 31, 49 },
+    { 3200, 24, 48 },
+    { 3300, 22, 45 },
+    { 3400, 39, 46 },
+    { 3500, 39, 47 },
+    { 3600, 31, 48 },
+    { 3700, 16, 49 },
+    { 3800, 7, 47 },
+    { 3850, 6, 47 },
 };
 
-static void _interpolate_lan_gains(unsigned freq, unsigned *lna1, unsigned *lna2)
+// LNA1 (W), the tuned load (RDLINT_LNA 0x2C, LOBN_MIX 15): bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_w_tuned[] = {
+    { 230, 113, 52 },
+    { 250, 111, 52 },
+    { 275, 112, 62 },
+    { 300, 111, 65 },
+    { 325, 103, 71 },
+    { 350, 102, 69 },
+    { 375, 101, 70 },
+    { 400, 101, 69 },
+    { 425, 103, 67 },
+    { 450, 107, 67 },
+    { 475, 119, 72 },
+    { 500, 122, 68 },
+    { 600, 124, 59 },
+    { 700, 110, 58 },
+    { 800, 93, 62 },
+    { 900, 87, 62 },
+    { 1000, 99, 59 },
+    { 1100, 119, 53 },
+    { 1200, 106, 53 },
+    { 1300, 87, 57 },
+    { 1400, 72, 57 },
+    { 1500, 67, 56 },
+    { 1600, 66, 55 },
+    { 1700, 79, 51 },
+    { 1800, 84, 50 },
+    { 1900, 63, 54 },
+    { 2000, 40, 56 },
+    { 2100, 49, 52 },
+    { 2200, 72, 47 },
+    { 2300, 80, 47 },
+    { 2400, 71, 50 },
+    { 2500, 58, 51 },
+    { 2600, 44, 52 },
+    { 2700, 35, 51 },
+    { 2800, 48, 49 },
+    { 2900, 51, 51 },
+    { 3000, 36, 53 },
+    { 3100, 21, 51 },
+    { 3200, 15, 51 },
+    { 3300, 11, 51 },
+    { 3400, 27, 50 },
+    { 3500, 30, 50 },
+    { 3600, 18, 52 },
+    { 3700, 4, 53 },
+    { 3800, 0, 51 },
+    { 3850, 0, 51 },
+};
+
+// LNA2 (H), the chip's LNA load: bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_h[] = {
+    { 230, 179, 86 },
+    { 250, 173, 85 },
+    { 275, 175, 77 },
+    { 300, 175, 82 },
+    { 325, 174, 90 },
+    { 350, 173, 80 },
+    { 375, 167, 78 },
+    { 400, 172, 78 },
+    { 425, 172, 75 },
+    { 450, 168, 82 },
+    { 475, 169, 76 },
+    { 500, 163, 77 },
+    { 600, 158, 75 },
+    { 700, 154, 73 },
+    { 800, 147, 71 },
+    { 900, 146, 70 },
+    { 1000, 144, 68 },
+    { 1100, 148, 65 },
+    { 1200, 157, 59 },
+    { 1300, 162, 54 },
+    { 1400, 162, 50 },
+    { 1500, 167, 46 },
+    { 1600, 168, 42 },
+    { 1700, 165, 42 },
+    { 1800, 154, 45 },
+    { 1900, 139, 48 },
+    { 2000, 118, 52 },
+    { 2100, 111, 50 },
+    { 2200, 122, 47 },
+    { 2300, 115, 50 },
+    { 2400, 103, 52 },
+    { 2500, 93, 53 },
+    { 2600, 83, 54 },
+    { 2700, 68, 54 },
+    { 2800, 66, 50 },
+    { 2900, 82, 48 },
+    { 3000, 80, 51 },
+    { 3100, 66, 53 },
+    { 3200, 49, 53 },
+    { 3300, 38, 51 },
+    { 3400, 48, 47 },
+    { 3500, 65, 46 },
+    { 3600, 68, 48 },
+    { 3700, 58, 51 },
+    { 3800, 45, 51 },
+    { 3850, 43, 50 },
+};
+
+// L: LNA3 has no bypass (G_LNA 00, 01 and 11 all give its full gain, within 0.2 dB), so its codes are mid -> max and there is
+// no second step. Measured through the LF port of a uSDR rev3 without the Pro front end at the input frequency in MHz, VGA1 5 dB,
+// a -35 dBm tone (usdr_pro_fe_rx_data/lms_lnasteps_l.jsonl). With VGA1 30 dB the step reads 1..2 dB less below 30 MHz, where
+// the board's own lines at 1.5..3.5 MHz already compress the chain at that gain
+static const struct gain_interpolator_lut s_lna_gains_l[] = {
+    { 2, 51, 0 },
+    { 5, 53, 0 },
+    { 10, 54, 0 },
+    { 20, 56, 0 },
+    { 30, 60, 0 },
+    { 40, 63, 0 },
+    { 50, 61, 0 },
+    { 60, 60, 0 },
+    { 70, 60, 0 },
+    { 80, 61, 0 },
+    { 90, 57, 0 },
+    { 100, 56, 0 },
+    { 110, 55, 0 },
+    { 120, 54, 0 },
+    { 130, 54, 0 },
+    { 140, 55, 0 },
+    { 150, 57, 0 },
+    { 160, 57, 0 },
+    { 170, 58, 0 },
+    { 180, 58, 0 },
+    { 190, 58, 0 },
+    { 200, 58, 0 },
+    { 210, 57, 0 },
+    { 220, 57, 0 },
+    { 230, 57, 0 },
+};
+
+static void _interpolate_lna_gains(const struct gain_interpolator_lut *lut, unsigned cnt, unsigned freq,
+                                   unsigned *step1, unsigned *step2)
 {
-    if (freq < s_lna_gains[0].freqmhz)
-        freq = s_lna_gains[0].freqmhz;
-    else if (freq > s_lna_gains[SIZEOF_ARRAY(s_lna_gains) - 1].freqmhz)
-        freq = s_lna_gains[SIZEOF_ARRAY(s_lna_gains) - 1].freqmhz;
+    if (freq < lut[0].freqmhz)
+        freq = lut[0].freqmhz;
+    else if (freq > lut[cnt - 1].freqmhz)
+        freq = lut[cnt - 1].freqmhz;
 
     unsigned i;
-    for (i = 1; i < SIZEOF_ARRAY(s_lna_gains); i++) {
-        if (s_lna_gains[i].freqmhz >= freq)
+    for (i = 1; i < cnt - 1; i++) {
+        if (lut[i].freqmhz >= freq)
             break;
     }
 
-    int imhz = (freq - s_lna_gains[i - 1].freqmhz);
-    int dmhz = (s_lna_gains[i].freqmhz - s_lna_gains[i - 1].freqmhz);
-    unsigned v1 = (int)(s_lna_gains[i].lna1_10db - s_lna_gains[i - 1].lna1_10db) * imhz / dmhz + s_lna_gains[i - 1].lna1_10db;
-    unsigned v2 = (int)(s_lna_gains[i].lna2_10db - s_lna_gains[i - 1].lna2_10db) * imhz / dmhz + s_lna_gains[i - 1].lna2_10db;
-
-    *lna1 = v1;
-    *lna2 = v2;
+    int imhz = (freq - lut[i - 1].freqmhz);
+    int dmhz = (lut[i].freqmhz - lut[i - 1].freqmhz);
+    *step1 = (int)(lut[i].step1_10db - lut[i - 1].step1_10db) * imhz / dmhz + lut[i - 1].step1_10db;
+    *step2 = (int)(lut[i].step2_10db - lut[i - 1].step2_10db) * imhz / dmhz + lut[i - 1].step2_10db;
 }
 
+// LNA1 of a uSDR without the Pro front end, from 700 MHz up: a lower internal LNA load (RDLINT_LNA) and a higher LO bias of the
+// mixer (LOBN_MIX) take the noise figure down by 6..9 dB at 2..2.9 GHz, 1..2 dB at 1.1..1.75 GHz and 2..4 dB at 0.75..1 GHz
+// for 1..2, 2..3.5 and 4..8 dB less LNA gain (usdr_pro_fe_rx_data/lnacombo2.py, 50 ohm source). Below 700 MHz the chip's
+// load does as well or better. LNA1 behind the Pro front end was not measured with it and keeps the chip's load
+enum {
+    USDR_RX_LNA1_TUNED_MIN_HZ = 700000000,
+    USDR_RX_LNA1_TUNED_RDLINT = 0x2C,
+    USDR_RX_LNA1_TUNED_LOBN = 15,
+};
+
+static int _usdr_rx_lna_load_update(usdr_dev_t *d)
+{
+    bool tuned = !d->has_pro_fe && d->rx_rfic_lna == RXPATH_LNA1 && d->rx_lo >= USDR_RX_LNA1_TUNED_MIN_HZ;
+    if (tuned == d->rx_lna_tuned)
+        return 0;
+
+    int res = lms6002d_set_rx_lna_load(&d->lms,
+                                       tuned ? USDR_RX_LNA1_TUNED_RDLINT : RX_LNA_RDLINT_DEFAULT,
+                                       tuned ? USDR_RX_LNA1_TUNED_LOBN : RX_MIX_LOBN_DEFAULT);
+    if (res)
+        return res;
+
+    d->rx_lna_tuned = tuned;
+    USDR_LOG("UDEV", USDR_LOG_INFO, "%s: RX LNA load %s\n", lowlevel_get_devname(d->base.dev), tuned ? "tuned" : "default");
+    return 0;
+}
+
+// LNA gain steps of the RFIC input in use at the RX frequency
+static void _usdr_rx_lna_steps(const usdr_dev_t *d, unsigned *step1, unsigned *step2)
+{
+    unsigned fmhz = d->rx_lo / 1000000;
+
+    switch (d->rx_rfic_lna) {
+    case RXPATH_LNA2:
+        _interpolate_lna_gains(s_lna_gains_h, SIZEOF_ARRAY(s_lna_gains_h), fmhz, step1, step2);
+        break;
+    case RXPATH_LNA3:
+        _interpolate_lna_gains(s_lna_gains_l, SIZEOF_ARRAY(s_lna_gains_l), fmhz, step1, step2);
+        break;
+    default:
+        if (d->rx_lna_tuned) {
+            _interpolate_lna_gains(s_lna_gains_w_tuned, SIZEOF_ARRAY(s_lna_gains_w_tuned), fmhz, step1, step2);
+        } else {
+            _interpolate_lna_gains(s_lna_gains_w, SIZEOF_ARRAY(s_lna_gains_w), fmhz, step1, step2);
+        }
+        break;
+    }
+}
+
+// G_LNA code for the LNA index 0, 1, 2 of GAIN_RX_AUTO. LNA3 has no bypass: G_LNA 01 is the bypass of LNA1 and LNA2 and gives
+// LNA3 its full gain, so LNA3 goes mid, then max
+static unsigned _usdr_rx_lna_code(const usdr_dev_t *d, unsigned idx)
+{
+    if (d->rx_rfic_lna == RXPATH_LNA3)
+        return (idx == 0) ? RXLNAGAIN_MID : RXLNAGAIN_MAX;
+
+    return (idx == 0) ? RXLNAGAIN_BYPASS : (idx == 1) ? RXLNAGAIN_MID : RXLNAGAIN_MAX;
+}
 
 static int8_t _lms6002d_rxvga1_db_to_int(double db)
 {
@@ -300,6 +492,10 @@ static int _usdr_set_lna_rx(usdr_dev_t *d, unsigned cfg_idx)
         if (res)
             return res;
     }
+
+    res = _usdr_rx_lna_load_update(d);
+    if (res)
+        return res;
 
     return usdr_set_rx_port_switch(d, /*d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
 }
@@ -442,6 +638,8 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
 
             res = (res) ? res : _usdr_set_lna_rx(d, cfgidx);
         }
+        // A fixed RX input keeps its band, but the load of LNA1 follows the frequency
+        res = (res) ? res : _usdr_rx_lna_load_update(d);
         return res;
     case USDR_TX_LO_CHANGED:
         _usdr_pwr_state(d, true, true);
@@ -1128,6 +1326,8 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref, const char* pr
     res = lms6002d_create(dev, 0, SPI_LMS6, &d->lms);
     if (res)
         goto fail;
+    // lms6002d_create() leaves the chip's LNA load and mixer LO bias
+    d->rx_lna_tuned = false;
 
     // TODO: Apply si div
     d->lms.fref = d->fref;
@@ -1529,7 +1729,7 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
 
     switch (gain_type) {
     case GAIN_RX_AUTO:
-        _interpolate_lan_gains(d->rx_lo / 1000000, &dlna1, &dlna2);
+        _usdr_rx_lna_steps(d, &dlna1, &dlna2);
         ngain = _usdr_gain_clamp(gain, GAIN_RX_AUTO_MIN, GAIN_RX_AUTO_MAX);
 
         if (ngain >= (dlna1 + dlna2 + 5) / 10) {
@@ -1545,18 +1745,23 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
             actual = 0;
         }
 
+        // VGA1 to its top first (25 dB over its 5 dB minimum), then VGA2A in its 3 dB codes
         if (ngain > 25) {
-            d->rx_vga2a = ((ngain - 25) + 5) / 6;
-            d->rx_vga1 = ngain - 6 * d->rx_vga2a;
+            d->rx_vga2a = (ngain - 25 + 2) / 3;
+            if (d->rx_vga2a > GAIN_RX_VGA2_MAX / 3)
+                d->rx_vga2a = GAIN_RX_VGA2_MAX / 3;
+            d->rx_vga1 = ngain - 3 * d->rx_vga2a;
+            if (d->rx_vga1 > 25)
+                d->rx_vga1 = 25;
         } else {
             d->rx_vga2a = 0;
             d->rx_vga1 = ngain;
         }
 
-        actual += d->rx_vga1 + 6 * d->rx_vga2a;
+        actual += d->rx_vga1 + 3 * d->rx_vga2a;
         d->rx_vga2b = 0;
 
-        res = lms6002d_set_rxlna_gain(&d->lms, 1 + d->rx_lna);
+        res = lms6002d_set_rxlna_gain(&d->lms, _usdr_rx_lna_code(d, d->rx_lna));
         val = _lms6002d_rxvga1_db_to_int(GAIN_RX_VGA1_MIN + d->rx_vga1);
         res = res ? res : lms6002d_set_rxvga1_gain(&d->lms, val);
         res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
@@ -1571,6 +1776,10 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
             ngain = GAIN_RX_LNA_MAX;
             val = RXLNAGAIN_MAX;
         } else if (gain >=  GAIN_RX_LNA_MID) {
+            ngain = GAIN_RX_LNA_MID;
+            val = RXLNAGAIN_MID;
+        } else if (d->rx_rfic_lna == RXPATH_LNA3) {
+            // LNA3 has no bypass: G_LNA 01 would give it its full gain, mid is its lowest
             ngain = GAIN_RX_LNA_MID;
             val = RXLNAGAIN_MID;
         } else {

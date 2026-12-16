@@ -124,6 +124,7 @@ struct usdr_dev
 
     uint8_t rx_rfic_path;
     uint8_t rx_rfic_lna;
+    bool rx_lna_tuned;          // LNA1 on its tuned load (RDLINT_LNA, LOBN_MIX), see _usdr_rx_lna_load_update()
     uint8_t tx_rfic_path;
     uint8_t tx_rfic_band;
 
