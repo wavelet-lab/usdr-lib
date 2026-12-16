@@ -10,7 +10,7 @@ include_directories(../lib/xdsp)
 
 add_library(usdr_cli_parse STATIC cli_parse.c)
 
-add_executable(usdr_flash usdr_flash.c)
+add_executable(usdr_flash usdr_flash.c fat12.c)
 target_link_libraries(usdr_flash usdr usdr_cli_parse)
 install(TARGETS usdr_flash RUNTIME)
 

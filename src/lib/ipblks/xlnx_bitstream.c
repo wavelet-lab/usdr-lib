@@ -137,14 +137,10 @@ next:
     uint16_t last_reg = XLNX_REG_CRC;
     for (; ptr < len; ptr++) {
         w = be32toh(mem[ptr]);
-        if ((flags & XLNX_BSTRM_ALLOW_ERASED_TAIL) && w == W_DUMMY) {
-            unsigned tail = ptr + 1;
-
-            while (tail < len && be32toh(mem[tail]) == W_DUMMY)
-                tail++;
-            if (tail == len)
-                break;
-        }
+        // An erased word at a packet boundary ends the bitstream. Data after it
+        // may be left over from an earlier flash write.
+        if ((flags & XLNX_BSTRM_ALLOW_ERASED_TAIL) && w == W_DUMMY)
+            break;
         uint8_t ptype = (w >> 29) & 0x7;
         uint8_t op;
         uint16_t reg;

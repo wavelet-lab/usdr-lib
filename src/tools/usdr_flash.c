@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2024 Wavelet Lab
+// Copyright (c) 2023-2026 Wavelet Lab
 // SPDX-License-Identifier: MIT
 
 #include <usdr_lowlevel.h>
@@ -10,13 +10,13 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <limits.h>
 
 #include "../lib/ipblks/espi_flash.h"
 #include "../lib/ipblks/xlnx_bitstream.h"
 
 #include "../lib/device/device.h"
 #include "cli_parse.h"
+#include "fat12.h"
 
 enum {
     M2PCI_REG_STAT_CTRL = 0,
@@ -52,6 +52,7 @@ static bool flash_region_is_erased(const void* data, size_t size)
     X(OPT_INFO, "info", 'i', required_argument, "FILE", "Inspect and validate an image file") \
     X(OPT_WRITE, "write", 'w', required_argument, "FILE", "Write an image to flash") \
     X(OPT_READ, "read", 'r', required_argument, "FILE", "Read flash contents into a file") \
+    X(OPT_SERIAL, "serial", 's', no_argument, NULL, "Read SERIAL") \
     X(OPT_FORCE, "force", 'F', no_argument, NULL, "Write even if the same firmware is already present") \
     X(OPT_GOLDEN, "golden", 'G', no_argument, NULL, "Operate on the golden image partition") \
     X(OPT_CORRUPT, "corrupt", 'C', no_argument, NULL, "Intentionally corrupt the image before writing (requires --force)") \
@@ -82,6 +83,7 @@ enum flash_action {
     ACTION_ERASE_MASTER,
     ACTION_QUAD_STATUS,
     ACTION_SET_QUAD,
+    ACTION_SERIAL,
 };
 
 static const char* spi_width_str(const xlnx_image_params_t* p)
@@ -177,6 +179,9 @@ int main(int argc, char** argv)
         case OPT_READ:
             filename = optarg;
             rdwr = ACTION_READBACK;
+            break;
+        case OPT_SERIAL:
+            rdwr = ACTION_SERIAL;
             break;
         case OPT_WRITE:
             filename = optarg;
@@ -317,6 +322,38 @@ int main(int argc, char** argv)
                     (unsigned long long)master_offset, (unsigned long long)flash_capacity);
             return 2;
         }
+    }
+
+    if (rdwr == ACTION_SERIAL) {
+        enum { SERIAL_VOLUME_SIZE = 0x10000 };
+        uint8_t volume[SERIAL_VOLUME_SIZE];
+        uint8_t serial[SERIAL_VOLUME_SIZE];
+        const uint8_t *serial_data;
+        size_t serial_size;
+        static const char serial_name[FAT12_DIR_NAME_SIZE] = "SERIAL     ";
+        if (no_device || flash_capacity < SERIAL_VOLUME_SIZE) {
+            fprintf(stderr, "Flash capacity is unavailable for serial read\n");
+            return 2;
+        }
+        res = espi_flash_read(dev, 0, qspi_base, 512,
+                              (uint32_t)(flash_capacity - SERIAL_VOLUME_SIZE),
+                              SERIAL_VOLUME_SIZE, volume);
+        if (res) {
+            fprintf(stderr, "Failed to read serial volume! res=%d\n", res);
+            return 4;
+        }
+        res = fat12_read_root_file(volume, sizeof(volume), serial_name,
+                                   serial, sizeof(serial), &serial_data, &serial_size);
+        if (res) {
+            fprintf(stderr, "Unable to read SERIAL: %s\n", strerror(-res));
+            return 4;
+        }
+        if (fwrite(serial_data, 1, serial_size, stdout) != serial_size ||
+            (serial_size && serial_data[serial_size - 1] != '\n' && putchar('\n') == EOF)) {
+            fprintf(stderr, "Failed to print serial number\n");
+            return 4;
+        }
+        return 0;
     }
 
     //Check image
