@@ -6,12 +6,12 @@
 import sys
 try:
     from PySide6.QtWidgets import *
-    from PySide6.QtGui import QRegularExpressionValidator, QPalette, QColor, QIcon
+    from PySide6.QtGui import QAction, QRegularExpressionValidator, QPalette, QColor, QIcon
     from PySide6.QtCore import Qt, QObject, Signal, QRegularExpression
     QT_VER = 6
 except ImportError:
     from PyQt5.QtWidgets import *
-    from PyQt5.QtGui import QRegExpValidator, QPalette, QColor, QIcon
+    from PyQt5.QtGui import QAction, QRegExpValidator, QPalette, QColor, QIcon
     from PyQt5.QtCore import Qt, QObject, pyqtSignal, QRegExp
     QT_VER = 5
 
@@ -24,7 +24,7 @@ import os
 ABS_PATH = os.path.dirname(os.path.abspath(__file__))
 
 class LongSpinBox(QAbstractSpinBox):
-    valueChanged = Signal(int) if QT_VER == 6 else pyqtSignal(int)
+    valueChanged = Signal(object) if QT_VER == 6 else pyqtSignal(object)
     clicked = Signal(Qt.MouseButton)if QT_VER == 6 else pyqtSignal(Qt.MouseButton)
 
     def __init__(self, parent = None):
@@ -74,7 +74,7 @@ class LongSpinBox(QAbstractSpinBox):
         self.setValue(self.int_value - 1)
 
     def stepEnabled(self):
-        flags = 0
+        flags = QAbstractSpinBox.StepNone
         if self.int_value != self.minimum:
             flags |= QAbstractSpinBox.StepDownEnabled
         if self.int_value != self.maximum:
@@ -122,7 +122,7 @@ class QtBuilderPage(QWidget):
                 raw.setToolTip("Addr: 0x%02x" % (reg.addr_l + l))
                 raw.setMinimumHeight(40)
                 raw.setHexMode()
-                raw.setNumDigits(top.data_width // 4)
+                raw.setDigitCount(top.data_width // 4)
                 self.raw_lcds[reg.addr_l].append(raw)
                 lv.addWidget(raw)
             lw.setLayout(lv)

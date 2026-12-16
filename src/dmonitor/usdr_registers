@@ -1,3 +1,24 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
 
-exec /usr/bin/env python3 /usr/libexec/usdr_dmonitor/registers_widget.py "$@"
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+for candidate in \
+    "./registers_widget.py" \
+    "$script_dir/registers_widget.py" \
+    "/usr/local/libexec/usdr_dmonitor/registers_widget.py" \
+    "/usr/libexec/usdr_dmonitor/registers_widget.py"
+do
+    if [ -f "$candidate" ]; then
+        if command -v uv >/dev/null 2>&1; then
+            project_dir=$(dirname -- "$candidate")
+            if [ -f "$project_dir/pyproject.toml" ]; then
+                exec uv run --project "$project_dir" python "$candidate" "$@"
+            fi
+            exec uv run --no-project --with PySide6-Essentials --with pyqtgraph --with PyYAML python "$candidate" "$@"
+        fi
+        exec /usr/bin/env python3 "$candidate" "$@"
+    fi
+done
+
+echo "usdr_registers: registers_widget.py was not found" >&2
+exit 1
