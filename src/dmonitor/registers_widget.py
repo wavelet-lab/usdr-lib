@@ -31,6 +31,7 @@ import pyqtgraph as pg
 
 ABS_PATH = os.path.dirname(os.path.abspath(__file__))
 SCHEMA_PATH = "/usr/share/usdr/schema/"
+LOCAL_SCHEMA_PATH = os.path.join(ABS_PATH, "yamls")
 
 
 class Sensors(QWidget):
@@ -195,12 +196,12 @@ class RegActor:
         return val
 
     def __setitem__(self, addr, value):
-        pipe.seti64(self.path, self.make_reg(addr, value) | self.wr_mask, )
+        self.pipe.seti64(self.path, self.make_reg(addr, value) | self.wr_mask)
         print("WR%s[%04x]<=%04x" % (self.path, addr, value))
 
 
     def __getitem__(self, addr):
-        r = pipe.setgeti64(self.path, (self.make_reg(addr, -1) & ~self.wr_mask) | self.rd_mask) & self.data_mask
+        r = self.pipe.setgeti64(self.path, (self.make_reg(addr, -1) & ~self.wr_mask) | self.rd_mask) & self.data_mask
         print("RD%s[%04x]=>%04x" % (self.path, addr, r))
         return r
 
@@ -217,7 +218,7 @@ class ParserCollection:
         path = paths.split(':')
         for p in path:
             print("Looking for YAML in %s" % p)
-            for i in glob.glob(p + "/*.yaml"):
+            for i in sorted(glob.glob(os.path.join(p, "*.yaml"))):
                 print(i)
                 with open(i, 'r') as f:
                     docs = yaml.safe_load_all(f)
@@ -263,7 +264,7 @@ class MainWindow(QMainWindow):
         if type(pipe) is FakePipe:
             for y in yparse.parsers:
                 self.pages.append(pyqt5_widget.QtBuilderTop(y, RegActor(pipe, y, "")))
-                QListWidgetItem(y.path, self.l)
+                QListWidgetItem(y.name, self.l)
         else:
             objs_list = pipe.get_objects("/debug/hw/*/reg")
             objs = objs_list.split(',')
@@ -294,6 +295,8 @@ class MainWindow(QMainWindow):
                 QListWidgetItem(self.icons["stat"], "Sensors", self.l)
 
         self.l.currentItemChanged.connect(lambda item, prev: self.qs.replaceWidget(1, self.pages[self.l.row(item)]) and self.pages[self.l.row(item)].update())
+        if self.pages:
+            self.l.setCurrentRow(0)
 
 
 
@@ -312,17 +315,20 @@ class FakePipe:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Debug UI options')
-    parser.add_argument('--ypath', dest='ypath', type=str, default=SCHEMA_PATH)
+    parser.add_argument('--ypath', dest='ypath', type=str,
+                        help='colon-separated directories containing register YAML files')
     parser.add_argument('--pipe', dest='pipe', type=str, default="usdr_debug_pipe",
                         help='sum the integers (default: find the max)')
-    parser.add_argument('--fake', dest='fake', action='store_true', help='use fake pipe')
+    parser.add_argument('--fake', dest='fake', action='store_true',
+                        help='preview all bundled register schemas without a device')
     args = parser.parse_args()
     app = QApplication(sys.argv)
 
-    yparse = ParserCollection(args.ypath)
+    schema_path = args.ypath or (LOCAL_SCHEMA_PATH if glob.glob(os.path.join(LOCAL_SCHEMA_PATH, "*.yaml")) else SCHEMA_PATH)
+    yparse = ParserCollection(schema_path)
     pipe = FakePipe() if args.fake else ConnDebugPipe(args.pipe)
 
     window = MainWindow(pipe, yparse)
     window.show()
 
-    sys.exit(app.exec_())
+    sys.exit(app.exec())

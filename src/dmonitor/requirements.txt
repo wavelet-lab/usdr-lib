@@ -1,0 +1,3 @@
+PySide6-Essentials>=6.6
+pyqtgraph>=0.13
+PyYAML>=6.0
