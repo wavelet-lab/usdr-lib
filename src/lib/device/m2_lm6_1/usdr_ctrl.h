@@ -134,6 +134,13 @@ struct usdr_dev
     uint8_t rx_vga2a;
     uint8_t rx_vga2b;
 
+    // RX auto gain: what was asked for, set again at every RX frequency and input (with the uSDR Pro front end
+    // planned over it), until a gain of a single RFIC stage is set
+    bool rx_gain_auto;
+    unsigned rx_gain_req;
+    int rx_gain_actual;
+    int16_t rx_fe_gain;    // Gain of the front end setting in use over its attenuator at 18 dB, 0.1 dB
+
     bool rx_run;
     bool tx_run;
     bool rx_pwren;

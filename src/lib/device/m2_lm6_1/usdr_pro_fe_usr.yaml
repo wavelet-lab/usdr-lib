@@ -19,7 +19,9 @@ data_width:   24
 field_prefix: [ RegName ]
 field_macros: True
 
-# AUTO is the up-converter while the RFIC receives on its low band input and the LNA otherwise
+# AUTO is the up-converter while the RFIC receives on its low band input and the LNA otherwise. Once the
+# RX auto gain of the device is set (/dm/sdr/0/rx/gain/auto), AUTO is the LNA or the attenuator it takes,
+# and the attenuator is the one it takes, not ATTN
 x-rx-in-opts: &rx-in-opts
     0b000: AUTO
     0b001: LNA
@@ -149,6 +151,11 @@ pages:
           - bits: "10"
             name: MISMATCH
             desc: The path does not end at the input the LMS6002 receives on
+#
+          - bits: "13:12"
+            name: ATTN
+            desc: Step attenuator setting, in the path with the ATT and LF inputs only. ATTN of RX_PATH, or what the RX auto gain takes with AUTO
+            opts: *rx-attn-opts
 
   - name: TX
     regs:

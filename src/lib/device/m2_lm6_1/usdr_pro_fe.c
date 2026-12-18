@@ -430,10 +430,16 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
     unsigned in = fe->rx_in;
     unsigned filter = fe->rx_filter;
     unsigned tx_filter = fe->tx_filter;
+    unsigned attn = fe->rx_attn_sel;
     unsigned ends;
 
     if (in == RX_IN_OPTS_AUTO) {
-        in = (fe->rfic_rx == USDR_PRO_FE_RFIC_RX_L) ? RX_ACT_IN_OPTS_LF : RX_ACT_IN_OPTS_LNA;
+        // The up-converter for the RFIC's low band input; else the LNA, or what the RX auto gain takes
+        bool gain_att = fe->rx_gain_active && fe->rx_gain_in == USDR_PRO_FE_RX_GAIN_ATT;
+        in = (fe->rfic_rx == USDR_PRO_FE_RFIC_RX_L) ? RX_ACT_IN_OPTS_LF : gain_att ? RX_ACT_IN_OPTS_ATT : RX_ACT_IN_OPTS_LNA;
+        if (fe->rx_gain_active) {
+            attn = fe->rx_gain_attn;
+        }
     }
 
     if (!s_rx_in[in].filter) {
@@ -452,6 +458,7 @@ static void _fe_resolve(usdr_pro_fe_t* fe)
     ends = (in == RX_ACT_IN_OPTS_LF) ? USDR_PRO_FE_RFIC_RX_L : s_rx_filter[filter].rfic_rx;
 
     fe->rx_act_in = in;
+    fe->rx_act_attn = attn;
     fe->rx_act_filter = filter;
     fe->rx_mismatch = (ends != USDR_PRO_FE_RFIC_RX_NONE) && (ends != fe->rfic_rx);
     fe->tx_act_filter = (in == RX_ACT_IN_OPTS_TXLB) ? TX_ACT_FILTER_OPTS_LOOPBACK : tx_filter;
@@ -482,10 +489,10 @@ static int _fe_apply(usdr_pro_fe_t* fe, bool force)
     SET_USDR_PRO_FE_EXP_RX_GPIO_BAND2(gpio, rxf->band2);
 
     // The attenuation is 6 dB times its number: bit 0 is C1 and bit 1 is C2
-    SET_USDR_PRO_FE_EXP_RX_ATTN_C1(rx_attn, (fe->rx_attn_sel >> 0) & 1);
-    SET_USDR_PRO_FE_EXP_RX_ATTN_C2(rx_attn, (fe->rx_attn_sel >> 1) & 1);
+    SET_USDR_PRO_FE_EXP_RX_ATTN_C1(rx_attn, (fe->rx_act_attn >> 0) & 1);
+    SET_USDR_PRO_FE_EXP_RX_ATTN_C2(rx_attn, (fe->rx_act_attn >> 1) & 1);
     if (attn_in_path) {
-        snprintf(attn, sizeof(attn), " %d dB", 6 * fe->rx_attn_sel);
+        snprintf(attn, sizeof(attn), " %d dB", 6 * fe->rx_act_attn);
     }
 
     sw[SW_RX_FB_IN] = rxf->fb_in;
@@ -761,6 +768,212 @@ int usdr_pro_fe_tx_gain_set(usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, uns
     return _fe_tx_plan_apply(fe, freq, &plan);
 }
 
+// RX auto gain, see usdr_pro_fe_rx_gain_plan(). Measured on the board of usdr_pro_fe_rx_data/ through the
+// RFIC auto gain: rxladder.py and rxladder_amp.py (the -6 dBFS input and the compression at every step, +19 to
+// -76 dBm), noise_ladder.py (the noise with 50 ohm on the RX port); the tables are made by gen_rxgain_tab.py
+enum {
+    RX_GAIN_RFIC_MAX = 85,  // GAIN_RX_AUTO of the RFIC
+    RX_GAIN_LF_POINTS = 7,  // The first points of s_rx_gain_points are the up-converter's
+};
+
+// Gain of the FE LNA over the attenuator at 0 dB, 0.1 dB, through the filter for the frequency: the shape of a
+// 10 MHz sweep (fe_lna_tab.json) on the gain through the RFIC auto gain at the points of s_rx_gain_points,
+// within 0.5 dB; linear in between
+typedef struct fe_rx_lna_gain {
+    uint16_t mhz;
+    int16_t db10;
+} fe_rx_lna_gain_t;
+
+static const fe_rx_lna_gain_t s_rx_lna_gain[] = {
+    {  230, 222 }, {  270, 255 }, {  290, 246 }, {  300, 258 }, {  320, 247 }, {  330, 250 },
+    {  370, 286 }, {  380, 288 }, {  430, 249 }, {  450, 242 }, {  500, 257 }, {  560, 252 },
+    {  630, 274 }, {  750, 241 }, {  820, 244 }, {  850, 252 }, {  950, 241 }, { 1030, 217 },
+    { 1110, 241 }, { 1180, 215 }, { 1220, 215 }, { 1230, 201 }, { 1370, 218 }, { 1490, 204 },
+    { 1680, 204 }, { 1760, 196 }, { 1770, 203 }, { 1820, 201 }, { 2010, 177 }, { 2170, 178 },
+    { 2340, 192 }, { 2660, 158 }, { 3000, 155 }, { 3070, 146 }, { 3200, 161 }, { 3430, 133 },
+    { 3740, 132 }, { 3850, 143 },
+};
+
+// Per frequency, MHz:
+//   fe_db10: gain of the attenuator at 12, 6 and 0 dB over 18 dB, 0.1 dB (the LF input below 230 MHz: nominal,
+//            the up-converter saturates at the RFIC gains the steps could be measured at)
+//   entry:   least RFIC gain the attenuator at 12, 6 and 0 dB and the LNA are taken with. Above 230 MHz from where
+//            they are at most 1 dB into compression at -6 dBFS: 230-250 MHz the RFIC compresses at its lowest gains
+//            whatever the attenuator, 2.1-2.3 GHz the attenuator path at +8..+19 dBm. Below 230 MHz the RFIC gain
+//            from which the up-converter's mixer stays linear to -6 dBFS
+//   hold:    dB of VGA1 the RFIC keeps before each of its LNA steps: after a step with VGA1 at 0 its LNA is 1.5 to
+//            30 dB into compression at -6 dBFS (230-250 MHz the most)
+//   gain_max: top of the scale, where the receiver's noise over +-1.7 MHz reaches -30 dBFS, or what the RFIC reaches.
+//            3.4-3.7 GHz has the ambient bursts of TDD cellular frames in its noise, not taken
+typedef struct fe_rx_gain_point {
+    uint16_t mhz;
+    int16_t fe_db10[3];
+    uint8_t entry[4];
+    uint8_t hold;
+    uint8_t gain_max;
+} fe_rx_gain_point_t;
+
+static const fe_rx_gain_point_t s_rx_gain_points[] = {
+    // The up-converter (RX_GAIN_LF_POINTS)
+    {    2, {  60, 120, 180 }, { 24, 24, 24,  0 },  0,  62 },
+    {   10, {  60, 120, 180 }, { 23, 23, 23,  0 },  0,  60 },
+    {   30, {  60, 120, 180 }, { 26, 26, 26,  0 },  0,  66 },
+    {   60, {  60, 120, 180 }, { 26, 26, 26,  0 },  0,  63 },
+    {  100, {  60, 120, 180 }, { 27, 27, 27,  0 },  0,  64 },
+    {  150, {  60, 120, 180 }, { 22, 22, 22,  0 },  0,  69 },
+    {  200, {  60, 120, 180 }, { 28, 28, 28,  0 },  0,  76 },
+    // The filter bank
+    {  230, {  59, 118, 176 }, {  3,  3,  5,  7 }, 13, 103 },
+    {  250, {  59, 117, 175 }, {  3,  3,  3,  6 }, 11, 105 },
+    {  375, {  59, 117, 175 }, {  0,  0,  0,  1 },  4, 101 },
+    {  500, {  59, 118, 178 }, {  0,  0,  0,  0 },  2, 101 },
+    {  625, {  59, 118, 178 }, {  0,  0,  0,  1 },  2, 101 },
+    {  750, {  59, 118, 180 }, {  0,  0,  0,  2 },  3, 101 },
+    {  875, {  58, 116, 173 }, {  0,  0,  0,  1 },  3, 104 },
+    { 1000, {  58, 118, 176 }, {  0,  0,  0,  1 },  2, 106 },
+    { 1125, {  59, 117, 175 }, {  0,  0,  0,  1 },  1, 110 },
+    { 1250, {  59, 119, 180 }, {  0,  0,  0,  1 },  2, 105 },
+    { 1377, {  58, 117, 178 }, {  0,  0,  0,  0 },  1, 103 },
+    { 1500, {  59, 118, 180 }, {  0,  0,  0,  1 },  1, 103 },
+    { 1625, {  58, 118, 179 }, {  0,  0,  0,  1 },  1, 104 },
+    { 1750, {  58, 118, 178 }, {  0,  0,  0,  2 },  2, 107 },
+    { 1875, {  58, 118, 179 }, {  0,  0,  0,  0 },  2, 104 },
+    { 2000, {  58, 119, 182 }, {  0,  0,  0,  0 },  2, 102 },
+    { 2125, {  58, 120, 186 }, {  5,  5,  0,  1 },  2, 104 },
+    { 2250, {  58, 120, 182 }, {  5,  5,  0,  1 },  2, 106 },
+    { 2375, {  58, 118, 175 }, {  0,  0,  0,  2 },  3, 104 },
+    { 2500, {  57, 117, 175 }, {  0,  0,  0,  0 },  1, 102 },
+    { 2625, {  57, 117, 178 }, {  0,  0,  0,  1 },  2, 102 },
+    { 2750, {  57, 115, 174 }, {  0,  0,  0,  1 },  2, 100 },
+    { 2875, {  56, 114, 174 }, {  0,  0,  0,  0 },  3, 101 },
+    { 3000, {  56, 114, 177 }, {  0,  0,  0,  1 },  3, 101 },
+    { 3125, {  56, 116, 182 }, {  0,  0,  0,  0 },  3, 100 },
+    { 3250, {  54, 113, 170 }, {  0,  2,  0,  0 },  3,  98 },
+    { 3375, {  54, 113, 175 }, {  0,  1,  0,  0 },  4,  95 },
+    { 3500, {  53, 110, 169 }, {  0,  0,  0,  0 },  4,  96 },
+    { 3625, {  56, 112, 173 }, {  0,  0,  0,  0 },  4,  96 },
+    { 3750, {  55, 114, 180 }, {  0,  0,  0,  0 },  5,  96 },
+    { 3850, {  53, 113, 176 }, {  0,  0,  0,  1 },  5,  96 },
+};
+
+static int _fe_rx_lna_gain(unsigned mhz)
+{
+    const fe_rx_lna_gain_t* t = s_rx_lna_gain;
+    unsigned n = SIZEOF_ARRAY(s_rx_lna_gain);
+    unsigned i;
+
+    if (mhz <= t[0].mhz)
+        return t[0].db10;
+    for (i = 1; i < n - 1 && t[i].mhz < mhz; i++);
+    if (mhz >= t[i].mhz)
+        return t[i].db10;
+
+    return t[i - 1].db10 + (t[i].db10 - t[i - 1].db10) * (int)(mhz - t[i - 1].mhz) / (int)(t[i].mhz - t[i - 1].mhz);
+}
+
+// The point at mhz out of count points: the gains linear in between; the entries and the hold the larger, the
+// top of the scale the lower of the two points around it
+static void _fe_rx_gain_point(const fe_rx_gain_point_t* t, unsigned count, unsigned mhz, fe_rx_gain_point_t* p)
+{
+    unsigned i;
+
+    if (mhz <= t[0].mhz) {
+        *p = t[0];
+        return;
+    }
+    for (i = 1; i < count - 1 && t[i].mhz < mhz; i++);
+    if (mhz >= t[i].mhz) {
+        *p = t[i];
+        return;
+    }
+
+    const fe_rx_gain_point_t* a = &t[i - 1];
+    const fe_rx_gain_point_t* b = &t[i];
+    int num = mhz - a->mhz;
+    int den = b->mhz - a->mhz;
+
+    p->mhz = mhz;
+    for (unsigned k = 0; k < 3; k++) {
+        p->fe_db10[k] = a->fe_db10[k] + (b->fe_db10[k] - a->fe_db10[k]) * num / den;
+    }
+    for (unsigned k = 0; k < 4; k++) {
+        p->entry[k] = (a->entry[k] > b->entry[k]) ? a->entry[k] : b->entry[k];
+    }
+    p->hold = (a->hold > b->hold) ? a->hold : b->hold;
+    p->gain_max = (a->gain_max < b->gain_max) ? a->gain_max : b->gain_max;
+}
+
+int usdr_pro_fe_rx_gain_plan(const usdr_pro_fe_t* fe, uint64_t freq, unsigned rfic_rx, unsigned gain,
+                             usdr_pro_fe_rx_gain_plan_t* plan)
+{
+    bool lf = (rfic_rx == USDR_PRO_FE_RFIC_RX_L);
+    unsigned mhz = freq / 1000000;
+    unsigned states = lf ? 4 : 5;
+    unsigned state = 0;
+    fe_rx_gain_point_t pt;
+    int fe_db10[5];
+    int rest;
+
+    (void)fe;
+    if (lf) {
+        _fe_rx_gain_point(s_rx_gain_points, RX_GAIN_LF_POINTS, mhz, &pt);
+    } else {
+        _fe_rx_gain_point(s_rx_gain_points + RX_GAIN_LF_POINTS, SIZEOF_ARRAY(s_rx_gain_points) - RX_GAIN_LF_POINTS, mhz, &pt);
+    }
+
+    // State 0 is the attenuator at 18 dB, 1 to 3 at 12, 6 and 0 dB, 4 the LNA
+    fe_db10[0] = 0;
+    fe_db10[1] = pt.fe_db10[0];
+    fe_db10[2] = pt.fe_db10[1];
+    fe_db10[3] = pt.fe_db10[2];
+    fe_db10[4] = pt.fe_db10[2] + (lf ? 0 : _fe_rx_lna_gain(mhz));
+
+    if (gain > pt.gain_max) {
+        gain = pt.gain_max;
+    }
+    for (unsigned k = states; k-- > 1; ) {
+        if (10 * (int)gain - fe_db10[k] >= 10 * (int)pt.entry[k - 1]) {
+            state = k;
+            break;
+        }
+    }
+
+    rest = 10 * (int)gain - fe_db10[state];
+    rest = (rest < 0) ? 0 : (rest + 5) / 10;
+
+    plan->in = lf ? USDR_PRO_FE_RX_GAIN_LF : (state == 4) ? USDR_PRO_FE_RX_GAIN_LNA : USDR_PRO_FE_RX_GAIN_ATT;
+    plan->attn = (state == 4) ? RX_ATTN_OPTS_0DB : (unsigned)(RX_ATTN_OPTS_18DB - state);
+    plan->rfic_gain = (rest > RX_GAIN_RFIC_MAX) ? RX_GAIN_RFIC_MAX : rest;
+    plan->rfic_hold = lf ? 0 : pt.hold;
+    plan->fe_gain = fe_db10[state];
+    plan->gain = gain;
+    plan->gain_max = pt.gain_max;
+
+    USDR_LOG("PRFE", USDR_LOG_INFO, "RX gain %u at %u MHz (top %u): %s%s %d dB, FE %.1f dB, RFIC %u hold %u\n",
+             gain, mhz, pt.gain_max, lf ? "LF" : (state == 4) ? "LNA" : "ATT",
+             (state == 4) ? "" : " attenuator", (state == 4) ? 0 : 6 * plan->attn,
+             plan->fe_gain / 10.0, plan->rfic_gain, plan->rfic_hold);
+    return 0;
+}
+
+bool usdr_pro_fe_rx_gain_owned(const usdr_pro_fe_t* fe)
+{
+    return fe->rx_in == RX_IN_OPTS_AUTO;
+}
+
+int usdr_pro_fe_rx_gain_set(usdr_pro_fe_t* fe, const usdr_pro_fe_rx_gain_plan_t* plan)
+{
+    if (plan->in > USDR_PRO_FE_RX_GAIN_LF || plan->attn > RX_ATTN_OPTS_18DB)
+        return -EINVAL;
+
+    fe->rx_gain_active = true;
+    fe->rx_gain_in = plan->in;
+    fe->rx_gain_attn = plan->attn;
+
+    _fe_resolve(fe);
+    return _fe_apply(fe, false);
+}
+
 int usdr_pro_fe_exp_reg_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value)
 {
     usdr_pro_fe_t* fe = (usdr_pro_fe_t*)obj->object;
@@ -872,6 +1085,7 @@ int usdr_pro_fe_usr_reg_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value)
             SET_USDR_PRO_FE_USR_RX_STAT_FILTER(out, fe->rx_act_filter);
             SET_USDR_PRO_FE_USR_RX_STAT_RFIC(out, fe->rfic_rx);
             SET_USDR_PRO_FE_USR_RX_STAT_MISMATCH(out, fe->rx_mismatch ? 1 : 0);
+            SET_USDR_PRO_FE_USR_RX_STAT_ATTN(out, fe->rx_act_attn);
             break;
         case TX_PATH:
             SET_USDR_PRO_FE_USR_TX_PATH_FILTER(out, fe->tx_filter);

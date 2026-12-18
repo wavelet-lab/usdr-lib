@@ -84,6 +84,25 @@ struct usdr_pro_fe_tx_plan {
 };
 typedef struct usdr_pro_fe_tx_plan usdr_pro_fe_tx_plan_t;
 
+// RX inputs the auto gain takes
+enum usdr_pro_fe_rx_gain_in {
+    USDR_PRO_FE_RX_GAIN_ATT = 0, // The attenuator to the filter bank
+    USDR_PRO_FE_RX_GAIN_LNA = 1, // The LNA to the filter bank
+    USDR_PRO_FE_RX_GAIN_LF = 2,  // The attenuator to the up-converter
+};
+
+// A setting of the receiver for an RX auto gain
+struct usdr_pro_fe_rx_gain_plan {
+    uint8_t in;         // One of enum usdr_pro_fe_rx_gain_in
+    uint8_t attn;       // Step attenuator, 6 dB each
+    uint8_t rfic_gain;  // GAIN_RX_AUTO of the RFIC for the rest
+    uint8_t rfic_hold;  // dB of VGA1 the RFIC auto gain keeps before each of its LNA steps
+    int16_t fe_gain;    // Gain of this front end setting over the attenuator at 18 dB, 0.1 dB
+    uint8_t gain;       // The gain planned, after the clamp to gain_max
+    uint8_t gain_max;   // The top of the scale at the frequency
+};
+typedef struct usdr_pro_fe_rx_gain_plan usdr_pro_fe_rx_gain_plan_t;
+
 // Called when another RX path is selected in the user friendly registers: the
 // device has to choose the RFIC input again, see usdr_pro_fe_rfic_rx_needed()
 typedef int (*usdr_pro_fe_rx_changed_t)(void* param);
@@ -110,8 +129,13 @@ struct usdr_pro_fe {
     uint8_t tx_filter;
     uint8_t tx_pa2;
 
+    // Set by the RX auto gain, for an AUTO input: one of enum usdr_pro_fe_rx_gain_in and the attenuator
+    bool rx_gain_active;
+    uint8_t rx_gain_in;
+    uint8_t rx_gain_attn;
     // In use
     uint8_t rx_act_in;
+    uint8_t rx_act_attn;
     uint8_t rx_act_filter;
     uint8_t tx_act_filter;
     bool rx_mismatch;                  // The RX path does not end at rfic_rx
@@ -209,5 +233,30 @@ int usdr_pro_fe_tx_power_set(usdr_pro_fe_t* fe, uint64_t freq, int level, unsign
 // usdr_pro_fe_tx_gain_plan(). actual_gain is the gain expected, dB
 int usdr_pro_fe_tx_gain_set(usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, unsigned rfic_gain_max,
                             unsigned* rfic_gain, unsigned* actual_gain);
+
+// RX auto gain: one scale, dB, over the front end and the RFIC. 0 is the step
+// attenuator at 18 dB and the RFIC auto gain at 0. Each front end setting has a
+// gain over that and an entry, the least RFIC gain it is used with, both per
+// frequency out of measurements (usdr_pro_fe_rx_data/gen_rxgain_tab.py). For a
+// gain the plan takes the front end setting with the most gain whose rest for
+// the RFIC is at its entry or over, and the RFIC takes the rest. In that order
+// the attenuator comes out first, 18, 12, 6, 0 dB, then the LNA, each from
+// where it is at most 1 dB into compression at -6 dBFS; below 230 MHz, on the
+// up-converter, only the attenuator, as the up-converter's mixer saturates at
+// low RFIC gain whatever the attenuator. The top of the scale is where the
+// receiver's own noise reaches -30 dBFS, or what the RFIC reaches.
+//
+// rfic_rx is the RFIC input in use, one of enum usdr_pro_fe_rfic_rx: the
+// up-converter's settings for L and the filter bank's otherwise. Nothing is
+// written to the front end
+int usdr_pro_fe_rx_gain_plan(const usdr_pro_fe_t* fe, uint64_t freq, unsigned rfic_rx, unsigned gain,
+                             usdr_pro_fe_rx_gain_plan_t* plan);
+
+// Whether the RX auto gain sets the input and the attenuator: RX_PATH.IN is AUTO
+bool usdr_pro_fe_rx_gain_owned(const usdr_pro_fe_t* fe);
+
+// Set the input and the attenuator of a plan. They stay until the next plan is
+// set, also when the device goes on with a gain of its own
+int usdr_pro_fe_rx_gain_set(usdr_pro_fe_t* fe, const usdr_pro_fe_rx_gain_plan_t* plan);
 
 #endif

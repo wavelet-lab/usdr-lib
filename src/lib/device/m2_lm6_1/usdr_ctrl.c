@@ -555,6 +555,7 @@ int usdr_tx_gen_set(usdr_dev_t *d, bool enable, unsigned chanmsk, int16_t i, int
 }
 
 static int _usdr_tx_level_apply(usdr_dev_t *d);
+static int _usdr_rx_gain_apply(usdr_dev_t *d);
 
 static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
 {
@@ -640,6 +641,8 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
         }
         // A fixed RX input keeps its band, but the load of LNA1 follows the frequency
         res = (res) ? res : _usdr_rx_lna_load_update(d);
+        // The RX auto gain for the new frequency or input
+        res = (res) ? res : _usdr_rx_gain_apply(d);
         return res;
     case USDR_TX_LO_CHANGED:
         _usdr_pwr_state(d, true, true);
@@ -1725,58 +1728,135 @@ int usdr_rfic_set_tx_power(struct usdr_dev *d, int level_dbm, int* actual_dbm)
     return res;
 }
 
+// GAIN_RX_AUTO of the RFIC: its LNA steps, then VGA1, then VGA2A. hold is the dB of VGA1 kept before each LNA
+// step: after a step VGA1 is at hold or over, so that the LNA does not compress before the ADC is at -6 dBFS
+static int _usdr_rx_auto_rfic(usdr_dev_t *d, int gain, unsigned hold, int* actualgain)
+{
+    unsigned dlna1, dlna2, step1, step12;
+    int ngain, actual;
+    int8_t val;
+    int res;
+
+    _usdr_rx_lna_steps(d, &dlna1, &dlna2);
+    step1 = (dlna1 + 5) / 10;
+    step12 = (dlna1 + dlna2 + 5) / 10;
+    ngain = _usdr_gain_clamp(gain, GAIN_RX_AUTO_MIN, GAIN_RX_AUTO_MAX);
+
+    if (ngain >= (int)(step12 + hold)) {
+        d->rx_lna = 2;
+        ngain -= step12;
+        actual = step12;
+    } else if (ngain >= (int)(step1 + hold)) {
+        d->rx_lna = 1;
+        ngain -= step1;
+        actual = step1;
+    } else {
+        d->rx_lna = 0;
+        actual = 0;
+    }
+
+    // VGA1 to its top first (25 dB over its 5 dB minimum), then VGA2A in its 3 dB codes
+    if (ngain > 25) {
+        d->rx_vga2a = (ngain - 25 + 2) / 3;
+        if (d->rx_vga2a > GAIN_RX_VGA2_MAX / 3)
+            d->rx_vga2a = GAIN_RX_VGA2_MAX / 3;
+        d->rx_vga1 = ngain - 3 * d->rx_vga2a;
+        if (d->rx_vga1 > 25)
+            d->rx_vga1 = 25;
+    } else {
+        d->rx_vga2a = 0;
+        d->rx_vga1 = ngain;
+    }
+
+    actual += d->rx_vga1 + 3 * d->rx_vga2a;
+    d->rx_vga2b = 0;
+
+    res = lms6002d_set_rxlna_gain(&d->lms, _usdr_rx_lna_code(d, d->rx_lna));
+    val = _lms6002d_rxvga1_db_to_int(GAIN_RX_VGA1_MIN + d->rx_vga1);
+    res = res ? res : lms6002d_set_rxvga1_gain(&d->lms, val);
+    res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
+
+    USDR_LOG("UDEV", USDR_LOG_INFO, "RX_GAIN: LNA=%d VGA1=%d VGA2A=%d  [%d / %d hold %d] ACTUAL=%d\n",
+             d->rx_lna, d->rx_vga1, d->rx_vga2a, dlna1, dlna2, hold, actual);
+    *actualgain = actual;
+    return res;
+}
+
+// Set the RX auto gain asked for at the RX frequency and on the RFIC input in use, again whenever they change.
+// Without the Pro front end, with a fixed front end input (RX_PATH.IN not AUTO) and before the RX frequency is set
+// the RFIC alone takes it, with no hold of its LNA steps. Otherwise
+// planned with the Pro front end: the front end takes the input and the attenuator, the RFIC the rest with the
+// hold of the plan. When the front end setting has more gain than the one in use the RFIC goes first, and after
+// it otherwise, so that the gain does not pass the wanted one in between
+static int _usdr_rx_gain_apply(usdr_dev_t *d)
+{
+    usdr_pro_fe_rx_gain_plan_t plan;
+    unsigned rfic_rx;
+    int rfic_actual = 0;
+    bool rfic_first;
+    int res;
+
+    if (!d->rx_gain_auto)
+        return 0;
+
+    if (!d->has_pro_fe || !usdr_pro_fe_rx_gain_owned(&d->pro_fe) || d->rx_lo == 0) {
+        res = _usdr_rx_auto_rfic(d, d->rx_gain_req, 0, &rfic_actual);
+        d->rx_gain_actual = rfic_actual;
+        return res;
+    }
+
+    rfic_rx = (d->rx_rfic_lna == RXPATH_LNA3) ? USDR_PRO_FE_RFIC_RX_L :
+              (d->rx_rfic_lna == RXPATH_LNA2) ? USDR_PRO_FE_RFIC_RX_H : USDR_PRO_FE_RFIC_RX_W;
+    res = usdr_pro_fe_rx_gain_plan(&d->pro_fe, d->rx_lo, rfic_rx, d->rx_gain_req, &plan);
+    if (res)
+        return res;
+
+    rfic_first = plan.fe_gain > d->rx_fe_gain;
+    if (rfic_first) {
+        res = _usdr_rx_auto_rfic(d, plan.rfic_gain, plan.rfic_hold, &rfic_actual);
+    }
+    res = res ? res : usdr_pro_fe_rx_gain_set(&d->pro_fe, &plan);
+    if (!rfic_first) {
+        res = res ? res : _usdr_rx_auto_rfic(d, plan.rfic_gain, plan.rfic_hold, &rfic_actual);
+    }
+    if (res)
+        return res;
+
+    d->rx_fe_gain = plan.fe_gain;
+    d->rx_gain_actual = (plan.fe_gain + 10 * rfic_actual + 5) / 10;
+    return 0;
+}
+
 int usdr_rfic_set_gain(struct usdr_dev *d,
                        unsigned gain_type,
                        int gain,
                        int *actualgain)
 {
     int res;
-    int ngain, actual;
+    int ngain;
     int8_t val;
-    unsigned dlna1, dlna2;
+
+    switch (gain_type) {
+    case GAIN_RX_LNA:
+    case GAIN_RX_VGA1:
+    case GAIN_RX_VGA2:
+    case GAIN_RX_VGA2A:
+    case GAIN_RX_VGA2B:
+        // A gain of its own for one RFIC stage: the RX auto gain is not planned again with the frequency.
+        // The front end keeps the input and attenuator it has
+        d->rx_gain_auto = false;
+        break;
+    }
 
     switch (gain_type) {
     case GAIN_RX_AUTO:
-        _usdr_rx_lna_steps(d, &dlna1, &dlna2);
-        ngain = _usdr_gain_clamp(gain, GAIN_RX_AUTO_MIN, GAIN_RX_AUTO_MAX);
-
-        if (ngain >= (dlna1 + dlna2 + 5) / 10) {
-            d->rx_lna = 2;
-            ngain -= (dlna1 + dlna2 + 5) / 10;
-            actual = (dlna1 + dlna2 + 5) / 10;
-        } else if (ngain >= (dlna1 + 5) / 10) {
-            d->rx_lna = 1;
-            ngain -= (dlna1 + 5) / 10;
-            actual = (dlna1 + 5) / 10;
-        } else {
-            d->rx_lna = 0;
-            actual = 0;
-        }
-
-        // VGA1 to its top first (25 dB over its 5 dB minimum), then VGA2A in its 3 dB codes
-        if (ngain > 25) {
-            d->rx_vga2a = (ngain - 25 + 2) / 3;
-            if (d->rx_vga2a > GAIN_RX_VGA2_MAX / 3)
-                d->rx_vga2a = GAIN_RX_VGA2_MAX / 3;
-            d->rx_vga1 = ngain - 3 * d->rx_vga2a;
-            if (d->rx_vga1 > 25)
-                d->rx_vga1 = 25;
-        } else {
-            d->rx_vga2a = 0;
-            d->rx_vga1 = ngain;
-        }
-
-        actual += d->rx_vga1 + 3 * d->rx_vga2a;
-        d->rx_vga2b = 0;
-
-        res = lms6002d_set_rxlna_gain(&d->lms, _usdr_rx_lna_code(d, d->rx_lna));
-        val = _lms6002d_rxvga1_db_to_int(GAIN_RX_VGA1_MIN + d->rx_vga1);
-        res = res ? res : lms6002d_set_rxvga1_gain(&d->lms, val);
-        res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
-
-        USDR_LOG("UDEV", USDR_LOG_INFO, "RX_GAIN: LNA=%d VGA1=%d VGA2A=%d  [%d / %d] ACTUAL=%d\n",
-                 d->rx_lna, d->rx_vga1, d->rx_vga2a, dlna1, dlna2, actual);
-        ngain = actual;
+        // Set again with the RX frequency and input (_usdr_rx_gain_apply()). With the uSDR Pro front end one
+        // scale over the front end and the RFIC, from the attenuator at 18 dB with the RFIC at 0
+        // (usdr_pro_fe_rx_gain_plan()); without it the RFIC's
+        d->rx_gain_auto = true;
+        d->rx_gain_req = _usdr_gain_clamp(gain, 0, 255);
+        res = _usdr_rx_gain_apply(d);
+        ngain = d->rx_gain_actual;
         break;
 
     case GAIN_RX_LNA:
