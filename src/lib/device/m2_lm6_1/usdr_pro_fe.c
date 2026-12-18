@@ -346,11 +346,17 @@ static const fe_auto_filter_t s_rx_filter_auto[] = {
 // TX: the filter that passes the frequency and takes the most of its 2nd and
 // 3rd harmonic, as measured on the same board, 240 to 3800 MHz. B1_200_300 is
 // not in it: its path passes nothing on that board. No filter takes the 2nd
-// harmonic below 290 MHz, and none takes both harmonics from 490 to 675 MHz
+// harmonic below 290 MHz.
+// From 490 to 565 MHz Z1 and not B3_440_715: the harmonics measured at the TX
+// port there (usdr_pro_fe_tx_data/harm_sweep.jsonl) are led by the 3rd, which
+// Z1 takes below -85 dBc and B3 only to -54..-62 dBc; the 2nd, that Z1 passes,
+// stays at -65 dBc. With PA2 on the 2nd leads, at -60 dBc with Z1 against
+// -66 dBc with B3 at 455 and 630 MHz: Z1 has the better of the two worst
+// cases, -60 against -54 dBc, for 0.7 dB less output than B3 at 505..530 MHz.
+// Z1 loses 2.2 dB at 1130 MHz, B5_960_1428 0.6 dB and still takes 25 dB of the 2nd
 static const fe_auto_filter_t s_tx_filter_auto[] = {
     {    490, TX_FILTER_OPTS_Z6 },
-    {    565, TX_FILTER_OPTS_B3_440_715 },
-    {   1140, TX_FILTER_OPTS_Z1 },
+    {   1120, TX_FILTER_OPTS_Z1 },
     {   1440, TX_FILTER_OPTS_B5_960_1428 },
     {   2260, TX_FILTER_OPTS_Z2 },
     {   3610, TX_FILTER_OPTS_Z3 },
