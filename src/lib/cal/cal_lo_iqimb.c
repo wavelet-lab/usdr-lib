@@ -139,6 +139,9 @@ int calibrate_txlo(struct calibrate_ops* ops)
     return res;
 }
 
+// Steps from 0 within which a TX LO null may have a false one across 0, see calibrate_txlo_grid()
+#define TXLO_GRID_SIGN_REACH 20
+
 struct _txlo_grid
 {
     struct calibrate_ops* ops;
@@ -222,6 +225,46 @@ int calibrate_txlo_grid(struct calibrate_ops* ops, int step)
     res = res ? res : find_quad_min_2d(&o, &g, _evaluate_txlo_grid, &x, &y, &ops->bestmeas);
     if (res)
         return res;
+
+    // The DAC output steps where it crosses 0 (the LMS6002D, by some 12..15 LSB on either axis): the leakage
+    // is a quadratic form on either side of 0 on its own, and a null near 0 may have a false one on the other
+    // side, or the edge of that side may be a local minimum. A step near 0 on an axis is searched again on
+    // the other side of 0 on that axis, and the lower of the two taken
+    for (unsigned p = 0; p < 2; p++) {
+        const int k = p ? y : x;
+        if (k > TXLO_GRID_SIGN_REACH || k < -TXLO_GRID_SIGN_REACH)
+            continue;
+
+        struct opt_quad2d os = o;
+        int sx = x, sy = y, sf, f_best, f_other;
+        if (k >= 0) {
+            os.limit[p].max = -1;
+        } else {
+            os.limit[p].min = 0;
+        }
+        if (os.limit[p].min > os.limit[p].max)
+            continue;
+        if (p) {
+            sy = (k >= 0) ? -1 : 0;
+        } else {
+            sx = (k >= 0) ? -1 : 0;
+        }
+        res = find_quad_min_2d(&os, &g, _evaluate_txlo_grid, &sx, &sy, &sf);
+        res = res ? res : _evaluate_txlo_grid(&g, x, y, o.logdur_local + 1, &f_best);
+        res = res ? res : _evaluate_txlo_grid(&g, sx, sy, o.logdur_local + 1, &f_other);
+        if (res)
+            return res;
+
+        USDR_LOG("UDEV", USDR_LOG_INFO, "CAL_TXLO: axis %u across 0: (%d, %d) %.1f dB vs (%d, %d) %.1f dB\n",
+                 p, x, y, f_best / 1000.0, sx, sy, f_other / 1000.0);
+        if (f_other < f_best) {
+            x = sx;
+            y = sy;
+            ops->bestmeas = f_other;
+        } else {
+            ops->bestmeas = f_best;
+        }
+    }
 
     ops->i = _txlo_grid_code(&g, x);
     ops->q = _txlo_grid_code(&g, y);

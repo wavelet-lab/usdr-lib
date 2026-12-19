@@ -2308,9 +2308,11 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
     lldev_t dev = d->lms.dev;
     bool externallb = ((param & USDR_CAL_EXT_FB) == USDR_CAL_EXT_FB);
     // The TX calibration of a uSDR Pro takes the loopback of its front end, behind the PAs, unless the RFIC
-    // loopback is asked for (USDR_CAL_INT_FB). That of the RFIC is ahead of the PAs, with its own PA off:
-    // measured on one board (2026-12-19), what it finds leaves the TX LO leakage at the antenna 5..30 dB
-    // higher than the front end loopback does, and above 2.6 GHz higher than with no correction at all
+    // loopback is asked for (USDR_CAL_INT_FB). That of the RFIC is ahead of the PAs, with its own PA off.
+    // Measured on one board (2026-12-19), TX idle, 250..3800 MHz: the front end loopback leaves the TX LO
+    // leakage at -59 dBc (median), within 3 dB of the best correction code at 24 of 37 frequencies; the RFIC
+    // one at -53 dBc, -36 dBc at 3.7 GHz. At some frequencies (300, 800, 1600 MHz) the front end loopback sees
+    // TX LO by another path too, and its null is 2..3 DAC LSB off that at the antenna
     bool fe_lb = d->has_pro_fe && !externallb && ((param & USDR_CAL_INT_FB) != USDR_CAL_INT_FB);
     bool norestore = false;
     bool usedualtx = ((param & USDR_CAL_DUAL_RXLO) == USDR_CAL_DUAL_RXLO);

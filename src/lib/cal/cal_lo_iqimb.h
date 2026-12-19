@@ -86,7 +86,8 @@ int calibrate_txlo(struct calibrate_ops* ops);
  * the codes are the middle of a step, step * k + step / 2, the k found by fitting the leakage power,
  * a quadratic form of the two codes, then checked against the neighbours (find_quad_min_2d()).
  * The middle of a step is where a correction truncated to the step gives the same DC with a TX signal
- * as without one.
+ * as without one. A DAC whose output steps where it crosses 0 has a quadratic form on either side of 0:
+ * a result near 0 on an axis is searched again on the other side of 0 on that axis.
  */
 int calibrate_txlo_grid(struct calibrate_ops* ops, int step);
 
