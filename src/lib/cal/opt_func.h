@@ -80,6 +80,34 @@ struct opt_iteration2d
 int find_best_2d(struct opt_iteration2d *ops, unsigned max_count, void* param, int stop_when,
                  int *px, int *py, int *pfxy);
 
+/* Evaluate func at (x, y) measuring over 2^logdur base durations; func is a power in 1/1000 dB */
+typedef int (*evaluate_xy_fn_t)(void* param, int x, int y, unsigned logdur, int* func);
+
+struct opt_quad2d
+{
+    opt_par_limits_t limit[2]; // range of x and y
+    const int* radius;         // half sizes of the 3x3 patterns, decreasing, in steps of x and y
+    unsigned nradius;          // number of radii
+    unsigned logdur_fit;       // measurement duration of the patterns
+    unsigned logdur_local;     // measurement duration of the local search
+    unsigned max_moves;        // moves of the local search at most
+};
+
+/* Minimise a power that is a positive definite quadratic form of (x, y) plus noise, given in 1/1000 dB,
+ * such as the leakage of a carrier against the two codes of its linear correction.
+ *
+ * A pattern of 3x3 points radius[] apart is measured around the point found so far, and the quadratic form
+ * is fitted, in linear power, to the readings within the radius: points away from the null read it well
+ * above the noise, so the null is found without comparing noisy readings near it. The search moves to the
+ * minimum of the fit, at most 2 radii, if it reads lower than every point of the pattern, else to the lowest
+ * of them: far from the null the power may grow slower than the form, and the fit be wrong. Once a move is
+ * within half the radius, the next radius is taken. Then the local search moves to the lowest of the 3x3
+ * neighbours, read over logdur_local, until the point itself is the lowest, max_moves times at most.
+ *
+ * Starts at (*px, *py), returns the point and its reading in *px, *py, *pf.
+ */
+int find_quad_min_2d(const struct opt_quad2d* o, void* param, evaluate_xy_fn_t fn, int* px, int* py, int* pf);
+
 uint64_t find_gcd(uint64_t a, uint64_t b);
 void binary_print_u32(uint32_t x, char* s, bool reverse);
 

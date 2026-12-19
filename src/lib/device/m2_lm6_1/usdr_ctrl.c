@@ -2164,6 +2164,11 @@ int usdr_set_corr_param(usdr_dev_t* d, int channel, int corr_type, int value)
     return 0;
 }
 
+// Codes of the digital TX DC correction (usdr_tx_dccorr()) for one LSB of the DAC: the FPGA adds the
+// correction 3 bits below the LSB of the 12 bit DAC sample and truncates the sum, so with the TX idle the DC
+// changes every 8 codes only
+#define USDR_TX_DCCORR_STEP 8
+
 static
 int usdrcal_set_corr_param(void* param, int channel, int corr_type, int value)
 {
@@ -2175,7 +2180,8 @@ static
 int usdrcal_do_meas_nco_avg(void* param, int channel, unsigned logduration, int* func)
 {
     usdr_dev_t *d = (usdr_dev_t *)param;
-    unsigned acc_idx = 1; //TODO: FIXME: !!!!!!!!!!!!!!!!!!!
+    // 65536 samples for every unit; the 32 bit sums of the estimator take 15 units of full scale samples at most
+    unsigned acc_idx = 1u << ((logduration > 3) ? 3 : logduration);
 
     return phy_do_meas_nco_avg(d->lms.dev, REG_CFG_PHY_0, 32767, channel, acc_idx, func);
 }
@@ -2186,7 +2192,8 @@ int usdrcal_set_tx_testsig(void* param, int channel, int32_t freqoffset, unsigne
     usdr_dev_t *d = (usdr_dev_t *)param;
     int res = 0;
     int clamp_pwr = (pwr > 30000) ? 30000 : pwr;
-    res = res ? res : usdr_tx_gen_set(d, pwr == 0 ? false : true, 0x3, clamp_pwr, 0);
+    // pwr 0 is the TX idle: the generator on, sending zeros
+    res = res ? res : usdr_tx_gen_set(d, true, 0x3, clamp_pwr, 0);
     res = res ? res : _usdr_set_nco(d, false, 0, freqoffset);
     res = res ? res : _usdr_set_nco(d, false, 1, freqoffset);
     return res;
@@ -2397,7 +2404,7 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
                 fst_q = cops.q;
             }
             d->cal_txlo_dig = true;
-            res = (res) ? res : calibrate_txlo(&cops);
+            res = (res) ? res : calibrate_txlo_grid(&cops, USDR_TX_DCCORR_STEP);
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO failed: res=%d\n", res);
                 if (fe_lb) {
