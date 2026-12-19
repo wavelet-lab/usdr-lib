@@ -36,9 +36,10 @@ int phy_dc_estim_get(lldev_t d, uint32_t llreg, enum dc_estimations v, int32_t* 
 }
 
 
-// Calculate power in dbfs
-int phy_rfe_pwrdc_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen, unsigned chan_no,
-                      unsigned range, int *meas1000db)
+// The mean of the samples of channel chan_no over the accumulation after prev_gen, in LSB of the samples;
+// -EAGAIN if it has not ended yet
+int phy_rfe_mean_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen, unsigned chan_no,
+                     double* oi, double* oq)
 {
     int32_t val[2];
     int gen, gen_n;
@@ -49,7 +50,6 @@ int phy_rfe_pwrdc_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen
         if (res)
             return res;
 
-        // USDR_LL_LOG(d, "XDEV", USDR_LOG_INFO, "[]%d->%d %d %d\n", prev_gen, gen, val[0], val[1]);
         if (prev_gen == gen)
             return -EAGAIN;
 
@@ -58,32 +58,42 @@ int phy_rfe_pwrdc_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen
         res = res ? res : phy_dc_estim_get(d, llreg, DC_ESTIM_GEN, &gen_n);
         if (res)
             return res;
-
-
     } while (gen != gen_n);
 
-    double fs_i = val[0];
-    double fs_q = val[1];
-    double i = (0 + (fs_i / acc_norm / 65536)) / range; // Static correction by +0.5 bits in FPGA
-    double q = (0 + (fs_q / acc_norm / 65536)) / range; // Static correction by +0.5 bits in FPGA
-    double pwr_d = i * i + q * q;
+    *oi = (double)val[0] / acc_norm / 65536;
+    *oq = (double)val[1] / acc_norm / 65536;
 
     USDR_LL_LOG(d, "XDEV", USDR_LOG_INFO, "%d->%d %d %d => %.3f %.3f\n",
-                prev_gen, gen, val[0], val[1], i * range, q * range);
-
-    if (pwr_d <= 1e-18)
-        pwr_d = 1e-18;
-
-    *meas1000db = (1000 * 10 * log10(pwr_d));
+                prev_gen, gen, val[0], val[1], *oi, *oq);
     return 0;
 }
 
+// Calculate power in dbfs
+int phy_rfe_pwrdc_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen, unsigned chan_no,
+                      unsigned range, int *meas1000db)
+{
+    double i, q;
+    int res = phy_rfe_mean_get(d, llreg, acc_norm, prev_gen, chan_no, &i, &q);
+    if (res)
+        return res;
 
-int phy_do_meas_nco_avg(lldev_t d, uint32_t llreg, unsigned range, int channel, unsigned acc_idx, int* oaccum)
+    *meas1000db = phy_dc_estim_dbfs(i, q, range);
+    return 0;
+}
+
+int phy_dc_estim_dbfs(double i, double q, unsigned range)
+{
+    double pwr_d = (i * i + q * q) / ((double)range * range);
+    if (pwr_d <= 1e-18)
+        pwr_d = 1e-18;
+
+    return (1000 * 10 * log10(pwr_d));
+}
+
+int phy_do_meas_nco_mean(lldev_t d, uint32_t llreg, int channel, unsigned acc_idx, double* oi, double* oq)
 {
     int res = 0;
-    int meas1000db = 0;
-    int accum = 0, gen = 0;
+    int gen = 0;
 
     res = res ? res : phy_dc_estim_accum(d, llreg, acc_idx);
     res = res ? res : phy_dc_estim_start(d, llreg, false);
@@ -94,17 +104,21 @@ int phy_do_meas_nco_avg(lldev_t d, uint32_t llreg, unsigned range, int channel, 
         return res;
 
     for (unsigned k = 0; k < 8000; k++) {
-        res = phy_rfe_pwrdc_get(d, llreg, acc_idx, gen, channel, range, &meas1000db);
-        if (res != -EAGAIN) {
-            accum += meas1000db;
-            break;
-        }
+        res = phy_rfe_mean_get(d, llreg, acc_idx, gen, channel, oi, oq);
+        if (res != -EAGAIN)
+            return res;
 
         usleep(1000);
     }
-
-    USDR_LL_LOG(d, "XDEV", USDR_LOG_INFO, "MEAS[%d] = %.3f\n", channel, meas1000db/1e3);
-    *oaccum = accum;
-    return res;
+    return -ETIMEDOUT;
 }
 
+int phy_do_meas_nco_avg(lldev_t d, uint32_t llreg, unsigned range, int channel, unsigned acc_idx, int* oaccum)
+{
+    double i = 0, q = 0;
+    int res = phy_do_meas_nco_mean(d, llreg, channel, acc_idx, &i, &q);
+
+    *oaccum = phy_dc_estim_dbfs(i, q, range);
+    USDR_LL_LOG(d, "XDEV", USDR_LOG_INFO, "MEAS[%d] = %.3f\n", channel, *oaccum / 1e3);
+    return res;
+}

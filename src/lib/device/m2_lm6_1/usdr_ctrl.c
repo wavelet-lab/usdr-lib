@@ -2182,8 +2182,40 @@ int usdrcal_do_meas_nco_avg(void* param, int channel, unsigned logduration, int*
     usdr_dev_t *d = (usdr_dev_t *)param;
     // 65536 samples for every unit; the 32 bit sums of the estimator take 15 units of full scale samples at most
     unsigned acc_idx = 1u << ((logduration > 3) ? 3 : logduration);
+    double i, q;
+    int res = phy_do_meas_nco_mean(d->lms.dev, REG_CFG_PHY_0, channel, acc_idx, &i, &q);
+    if (res)
+        return res;
 
-    return phy_do_meas_nco_avg(d->lms.dev, REG_CFG_PHY_0, 32767, channel, acc_idx, func);
+    *func = phy_dc_estim_dbfs(i - d->cal_meas_offset[0], q - d->cal_meas_offset[1], 32767);
+    USDR_LL_LOG(d->lms.dev, "LMS6", USDR_LOG_INFO, "MEAS[%d] = %.3f\n", channel, *func / 1e3);
+    return 0;
+}
+
+// The DC estimator reads its samples after rounding, which leaves an offset at 0 Hz, where the NCO puts what is
+// measured: (-0.5, -0.5) LSB, -93 dBFS, on the FPGA of 2026-12. Through the TX loopback of the uSDR Pro front end
+// the TX LO leakage of one LSB of the DAC is -80 to -100 dBFS, so the offset is taken off. It is read with the
+// TX idle and the RX tuned as calibrate_txlo_grid() tunes it, with the NCO at a frequency with no signal at it:
+// not the leakage at +off, its image at -off, nor the RX DC
+static int _usdr_cal_meas_offset(usdr_dev_t *d, const struct calibrate_ops* cops)
+{
+    int32_t freqoff = (((int64_t)cops->rxsamplerate * cops->rxtxlo_frac) >> 31);
+    double i, q;
+    int res = 0;
+
+    d->cal_meas_offset[0] = d->cal_meas_offset[1] = 0;
+    res = res ? res : usdr_tx_gen_set(d, true, 0x3, 0, 0);
+    res = res ? res : lms6002d_tune_pll(&d->lms, false, (unsigned)cops->txfrequency - freqoff);
+    res = res ? res : _usdr_set_nco(d, true, cops->channel, 1.5 * freqoff);
+    res = res ? res : phy_do_meas_nco_mean(d->lms.dev, REG_CFG_PHY_0, cops->channel, 8, &i, &q);
+    if (res)
+        return res;
+
+    d->cal_meas_offset[0] = i;
+    d->cal_meas_offset[1] = q;
+    USDR_LL_LOG(d->lms.dev, "LMS6", USDR_LOG_WARNING, "CAL: DC estimator offset I=%.3f Q=%.3f LSB (%.1f dBFS)\n",
+                i, q, phy_dc_estim_dbfs(i, q, 32767) / 1e3);
+    return 0;
 }
 
 static
@@ -2404,7 +2436,9 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
                 fst_q = cops.q;
             }
             d->cal_txlo_dig = true;
+            res = (res) ? res : _usdr_cal_meas_offset(d, &cops);
             res = (res) ? res : calibrate_txlo_grid(&cops, USDR_TX_DCCORR_STEP);
+            d->cal_meas_offset[0] = d->cal_meas_offset[1] = 0;
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO failed: res=%d\n", res);
                 if (fe_lb) {

@@ -153,6 +153,8 @@ struct usdr_dev
 
     bool rf_loopback_active;
     bool cal_txlo_dig;
+    // Mean of the samples the DC estimator reads with no signal, I and Q in LSB, taken off every cal reading
+    double cal_meas_offset[2];
 
     unsigned rawsamplerate;
     unsigned rxbb_decim;
