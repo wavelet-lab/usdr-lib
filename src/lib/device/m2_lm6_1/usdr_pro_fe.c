@@ -569,6 +569,41 @@ int usdr_pro_fe_rx_freq_set(usdr_pro_fe_t* fe, uint64_t freq)
     return _fe_apply(fe, false);
 }
 
+int usdr_pro_fe_cal_txlb_set(usdr_pro_fe_t* fe, bool on, uint64_t freq, unsigned* rfic_rx)
+{
+    if (on) {
+        if (fe->cal_txlb)
+            return -EBUSY;
+
+        fe->cal_saved_rx_in = fe->rx_in;
+        fe->cal_saved_rx_filter = fe->rx_filter;
+        fe->cal_saved_rfic_rx = fe->rfic_rx;
+        fe->cal_txlb = true;
+
+        // An explicit filter: AUTO would follow the RX frequency, not the TX one
+        fe->rx_in = RX_IN_OPTS_TXLB;
+        fe->rx_filter = _fe_rx_filter_auto(fe, freq);
+        fe->rfic_rx = s_rx_filter[fe->rx_filter].rfic_rx;
+        if (rfic_rx) {
+            *rfic_rx = fe->rfic_rx;
+        }
+    } else {
+        if (!fe->cal_txlb)
+            return -EINVAL;
+
+        fe->rx_in = fe->cal_saved_rx_in;
+        fe->rx_filter = fe->cal_saved_rx_filter;
+        fe->rfic_rx = fe->cal_saved_rfic_rx;
+        fe->cal_txlb = false;
+        if (rfic_rx) {
+            *rfic_rx = fe->rfic_rx;
+        }
+    }
+
+    _fe_resolve(fe);
+    return _fe_apply(fe, false);
+}
+
 int usdr_pro_fe_tx_freq_set(usdr_pro_fe_t* fe, uint64_t freq)
 {
     fe->tx_freq = freq;

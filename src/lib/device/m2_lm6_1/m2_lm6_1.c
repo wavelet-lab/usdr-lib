@@ -1231,6 +1231,11 @@ int usdr_device_m2_lm6_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64
             v += 1;
             flags |= USDR_CAL_EXT_FB;
         }
+        if (strncmp(v, "i", 1) == 0) {
+            // The loopback of the RFIC, not the one of the uSDR Pro front end
+            v += 1;
+            flags |= USDR_CAL_INT_FB;
+        }
 
         if (strncmp(v, "a:", 2) == 0) {
             v += 2;

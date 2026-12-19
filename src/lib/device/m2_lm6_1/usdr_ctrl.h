@@ -276,6 +276,7 @@ enum {
     USDR_CAL_EXT_FB = 256,
     USDR_CAL_COARSE_1 = 512,
     USDR_CAL_COARSE_2 = 1024,
+    USDR_CAL_INT_FB = 2048,     // The loopback of the RFIC for the TX calibration also with the uSDR Pro front end
 };
 int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray);
 

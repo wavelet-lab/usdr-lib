@@ -154,6 +154,12 @@ struct usdr_pro_fe {
 
     uint32_t debug_exp_reg_last;
     uint32_t debug_usr_reg_last;
+
+    // RX path selected before usdr_pro_fe_cal_txlb_set() took the TX loopback over; cal_txlb while it holds it
+    bool cal_txlb;
+    uint8_t cal_saved_rx_in;
+    uint8_t cal_saved_rx_filter;
+    uint8_t cal_saved_rfic_rx;
 };
 typedef struct usdr_pro_fe usdr_pro_fe_t;
 
@@ -251,6 +257,15 @@ int usdr_pro_fe_tx_gain_set(usdr_pro_fe_t* fe, uint64_t freq, unsigned gain, uns
 // written to the front end
 int usdr_pro_fe_rx_gain_plan(const usdr_pro_fe_t* fe, uint64_t freq, unsigned rfic_rx, unsigned gain,
                              usdr_pro_fe_rx_gain_plan_t* plan);
+
+// TX loopback for a calibration of the transmitter. On: the receiver takes the
+// transmitter, behind its PAs, through the loopback attenuator (RX input TXLB);
+// the TX filter bank is closed to the antenna. The RX filter is the one for freq
+// (Hz), the TX frequency, and rfic_rx tells the RFIC input it ends at (W or H),
+// which the device has to receive on. Off: the RX input, the RX filter and the
+// RFIC input selected before are back; rfic_rx may be NULL. -EBUSY to turn it
+// on twice, -EINVAL to turn it off while it is not on
+int usdr_pro_fe_cal_txlb_set(usdr_pro_fe_t* fe, bool on, uint64_t freq, unsigned* rfic_rx);
 
 // Whether the RX auto gain sets the input and the attenuator: RX_PATH.IN is AUTO
 bool usdr_pro_fe_rx_gain_owned(const usdr_pro_fe_t* fe);

@@ -2251,12 +2251,28 @@ int usdrcal_init_calibrate(usdr_dev_t *d, struct calibrate_ops* ops, unsigned ch
     return 0;
 }
 
+// The TX loopback of the Pro front end off, the RX path selected before back, also after a failure
+static int _usdr_cal_fe_txlb_off(usdr_dev_t *d, unsigned rfe_gain_lna_sel)
+{
+    int res = usdr_pro_fe_cal_txlb_set(&d->pro_fe, false, 0, NULL);
+    int res_path = lms6002d_set_rx_path(&d->lms, rfe_gain_lna_sel);
+    if (res == -EINVAL) {
+        res = 0; // It was not on
+    }
+    return res ? res : res_path;
+}
+
 int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
 {
     int res = 0;
     struct calibrate_ops cops;
     lldev_t dev = d->lms.dev;
     bool externallb = ((param & USDR_CAL_EXT_FB) == USDR_CAL_EXT_FB);
+    // The TX calibration of a uSDR Pro takes the loopback of its front end, behind the PAs, unless the RFIC
+    // loopback is asked for (USDR_CAL_INT_FB). That of the RFIC is ahead of the PAs, with its own PA off:
+    // measured on one board (2026-12-19), what it finds leaves the TX LO leakage at the antenna 5..30 dB
+    // higher than the front end loopback does, and above 2.6 GHz higher than with no correction at all
+    bool fe_lb = d->has_pro_fe && !externallb && ((param & USDR_CAL_INT_FB) != USDR_CAL_INT_FB);
     bool norestore = false;
     bool usedualtx = ((param & USDR_CAL_DUAL_RXLO) == USDR_CAL_DUAL_RXLO);
 
@@ -2343,7 +2359,18 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             res = res ? res : lms6002d_tune_pll(&d->lms, true, cops.txfrequency);
         }
 
-        if (!externallb) {
+        if (fe_lb) {
+            // The loopback of the Pro front end: the TX output behind the PAs, through the RX filter
+            // for the TX frequency, to the RFIC input that filter ends at
+            unsigned fe_rx = USDR_PRO_FE_RFIC_RX_W;
+            // txfrequency is an int, over 2^31 Hz it is negative: unsigned, not sign extended
+            res = res ? res : usdr_pro_fe_cal_txlb_set(&d->pro_fe, true, (unsigned)cops.txfrequency, &fe_rx);
+            res = res ? res : lms6002d_set_rx_path(&d->lms, fe_rx == USDR_PRO_FE_RFIC_RX_H ? RXPATH_LNA2 : RXPATH_LNA1);
+            if (res) {
+                _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                return res;
+            }
+        } else if (!externallb) {
             unsigned lb_path = 1; // TODO select RX path for LB
             res = res ? res : lms6002d_set_rx_path(&d->lms, lb_path);
             res = res ? res : lms6002d_rf_loopback_en(&d->lms);
@@ -2361,6 +2388,9 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
                 res = (res) ? res : calibrate_txlo(&cops);
                 if (res) {
                     USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO first stage failed: res=%d\n", res);
+                    if (fe_lb) {
+                        _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                    }
                     return res;
                 }
                 fst_i = cops.i;
@@ -2370,6 +2400,9 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             res = (res) ? res : calibrate_txlo(&cops);
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO failed: res=%d\n", res);
+                if (fe_lb) {
+                    _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                }
                 return res;
             }
             if (usedualtx) {
@@ -2394,6 +2427,9 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             res = res ? res : lms6002d_set_txvga1_gain(&d->lms, old_txvga1);
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXIQIMB failed: res=%d\n", res);
+                if (fe_lb) {
+                    _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                }
                 return res;
             }
             if (sarray) {
@@ -2418,7 +2454,10 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             } else {
                 res = res ? res : lms6002d_disable_pll(&d->lms, false);
             }
-            if (!externallb) {
+            if (fe_lb) {
+                int res_lb = _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                res = res ? res : res_lb;
+            } else if (!externallb) {
                 res = res ? res : lms6002d_set_rx_path(&d->lms, rfe_gain_lna_sel);
                 res = res ? res : lms6002d_rf_loopback_dis(&d->lms);
             }
