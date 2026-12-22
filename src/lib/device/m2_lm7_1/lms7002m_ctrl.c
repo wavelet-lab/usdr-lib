@@ -262,7 +262,164 @@ int lms7002m_rx_dc_calibrate(lms7002_dev_t *d)
     return 0;
 }
 
+// RX gain plan: LNA, TIA and PGA for every value of the RX auto gain, which counts steps of 1 dB up from the lowest
+// setting. Measured on xSDR (both channels, 60 MHz .. 3.75 GHz, noise floor and gain of every LNA x TIA x PGA setting):
+//  - with the front end at its highest, gain taken out of the PGA costs no SNR down to about 30 dB under the top, where
+//    the ADC's own floor (-137.5 dBFS/Hz) starts to show; the PGA goes first;
+//  - TIA -12 dB costs about 1 dB of noise figure (up to 4 dB above 2 GHz) and the LNA nearly 1 dB per dB: TIA next, LNA last;
+//  - the PGA stays at 3 or above while the front end has gain left: under that the stage before the PGA limits at 0.77 of
+//    ADC full scale at PGA 0, and an overload wouldn't show as ADC clipping.
+// So the front end state is the highest one that leaves the PGA at 3 or above, from the list LNA 0 / TIA 0, TIA -3,
+// TIA -12, then the LNA steps with TIA -12; the lowest one takes the PGA down to 0. That is within 0.3 dB (mean) of the
+// lowest floor any setting with the same gain gives.
+// Below 450 MHz it is the other way round. With the TIA lowered the front end compresses early there (at 250 MHz
+// LNA -12 / TIA -12 / PGA 3 is 5.9 dB down at -6 dBFS, LNA -21 / TIA 0 / PGA 3 with the same gain 1 dB, LNA -24 / TIA 0 /
+// PGA 6 0.3 dB; nothing of it at 500 MHz): the LNA steps come first with the TIA at 0 dB, the PGA stays at 6 or above,
+// and TIA -3 and -12 come at the lowest LNA step only.
+// The steps of the LNA aren't its nominal ones (3.6 dB for a 3 dB step at mid band, less below 500 MHz and above 3 GHz),
+// so the gain of every step comes from a table by frequency, and the PGA fills in: a step of the scale is 0.98 dB, and
+// 0.5 .. 1.5 dB at the 16 places where the front end changes. The top of the scale follows the frequency (71 .. 80).
+struct rx_gain_elems {
+    uint16_t mhz;
+    int16_t lna[14];   // gain of the LNA steps -1 .. -30 dB against the top one, 0.1 dB
+    int16_t tia[2];    // gain of TIA -3 and -12 dB against 0 dB, 0.1 dB
+};
+static const struct rx_gain_elems s_rx_gain_elems[] = {
+    //  MHz   LNA: -1   -2   -3   -4   -5   -6   -9  -12  -15  -18  -21  -24  -27  -30     TIA: -3  -12
+    {   60, {   -5,   -9,  -13,  -18,  -23,  -29,  -49,  -75, -105, -139, -175, -213, -249, -287 }, {  -30, -117 } },
+    {  100, {   -7,  -14,  -21,  -28,  -36,  -43,  -71, -104, -139, -174, -212, -249, -285, -322 }, {  -29, -115 } },
+    {  250, {   -8,  -16,  -24,  -33,  -41,  -50,  -81, -116, -152, -188, -225, -260, -289, -322 }, {  -29, -113 } },
+    {  375, {  -11,  -21,  -31,  -41,  -50,  -60,  -93, -128, -163, -199, -237, -274, -312, -349 }, {  -29, -114 } },
+    {  500, {  -10,  -20,  -29,  -39,  -50,  -60,  -93, -128, -164, -200, -237, -273, -310, -347 }, {  -29, -115 } },
+    {  750, {  -10,  -20,  -30,  -40,  -50,  -61,  -94, -129, -165, -201, -238, -273, -309, -346 }, {  -29, -114 } },
+    {  920, {  -11,  -21,  -31,  -41,  -52,  -62,  -95, -131, -167, -203, -240, -276, -311, -346 }, {  -29, -114 } },
+    { 1000, {  -11,  -21,  -31,  -42,  -52,  -62,  -96, -131, -167, -203, -240, -276, -311, -346 }, {  -28, -113 } },
+    { 1250, {  -10,  -21,  -31,  -41,  -52,  -62,  -95, -131, -167, -203, -239, -274, -309, -343 }, {  -28, -112 } },
+    { 1500, {  -11,  -21,  -31,  -41,  -52,  -63,  -96, -132, -167, -203, -239, -274, -308, -340 }, {  -28, -111 } },
+    { 1750, {  -11,  -21,  -32,  -42,  -53,  -63,  -96, -132, -168, -203, -239, -273, -305, -337 }, {  -27, -110 } },
+    { 2000, {  -11,  -21,  -32,  -42,  -52,  -63,  -96, -132, -167, -202, -237, -270, -302, -332 }, {  -26, -108 } },
+    { 2125, {  -11,  -22,  -32,  -42,  -53,  -64,  -97, -133, -168, -203, -238, -270, -302, -331 }, {  -26, -108 } },
+    { 2250, {  -10,  -21,  -31,  -41,  -52,  -62,  -95, -131, -166, -200, -235, -269, -301, -331 }, {  -28, -111 } },
+    { 2500, {  -10,  -21,  -31,  -41,  -52,  -63,  -96, -131, -167, -200, -236, -268, -299, -329 }, {  -28, -111 } },
+    { 2750, {  -11,  -21,  -32,  -42,  -53,  -63,  -97, -132, -167, -201, -235, -267, -297, -325 }, {  -27, -111 } },
+    { 3000, {  -10,  -21,  -31,  -42,  -52,  -63,  -96, -131, -166, -199, -233, -264, -293, -320 }, {  -27, -110 } },
+    { 3250, {  -11,  -21,  -32,  -42,  -53,  -64,  -96, -131, -166, -198, -232, -262, -290, -315 }, {  -27, -109 } },
+    { 3500, {  -11,  -21,  -32,  -42,  -53,  -63,  -96, -130, -165, -197, -229, -258, -285, -308 }, {  -27, -109 } },
+    { 3750, {  -11,  -22,  -32,  -43,  -53,  -64,  -97, -131, -166, -197, -229, -258, -283, -306 }, {  -27, -109 } },
+};
+static const int8_t s_rx_gain_lna_db[] = { 0, -1, -2, -3, -4, -5, -6, -9, -12, -15, -18, -21, -24, -27, -30 };
 
+enum {
+    RX_GAIN_PGA_MIN = 3,
+    RX_GAIN_PGA_MIN_LF = 6,
+    RX_GAIN_LF_HZ = 450000000,
+    RX_GAIN_PGA_STEP = 981,   // 0.001 dB
+    RX_GAIN_FE_STATES = 3 + 14,
+};
+
+struct rx_gain_plan {
+    int8_t lna;    // dB, as lms7002m_rfe_gain(RFE_GAIN_LNA) takes it
+    int8_t tia;    // dB, as lms7002m_rfe_gain(RFE_GAIN_TIA) takes it
+    uint8_t pga;   // dB
+    uint8_t gain;  // the value it is for, limited to the scale
+    uint8_t top;   // the top of the scale at this frequency
+};
+
+static struct rx_gain_plan _rx_gain_plan(unsigned lo_hz, int gain)
+{
+    const unsigned rows = SIZEOF_ARRAY(s_rx_gain_elems);
+    const int mhz = (lo_hz == 0) ? 1000 : (int)(lo_hz / 1000000);
+    const struct rx_gain_elems *a = &s_rx_gain_elems[0], *b = &s_rx_gain_elems[0];
+    int fe[RX_GAIN_FE_STATES], lna[RX_GAIN_FE_STATES], tia[RX_GAIN_FE_STATES];   // gain of a state in 0.01 dB, its LNA and TIA
+    struct rx_gain_plan p = { 0, 0, 0, 0, 0 };
+
+    if (mhz >= s_rx_gain_elems[rows - 1].mhz) {
+        a = b = &s_rx_gain_elems[rows - 1];
+    } else if (mhz > s_rx_gain_elems[0].mhz) {
+        unsigned i = 0;
+        while (s_rx_gain_elems[i + 1].mhz <= mhz)
+            i++;
+        a = &s_rx_gain_elems[i];
+        b = &s_rx_gain_elems[i + 1];
+    }
+#define RX_GAIN_IP(f) ((a == b) ? 10 * a->f : 10 * a->f + 10 * (b->f - a->f) * (mhz - a->mhz) / (b->mhz - a->mhz))
+    // The states of the front end, highest gain first
+    const bool lf = (lo_hz != 0 && lo_hz < RX_GAIN_LF_HZ);
+    const int pga_min = lf ? RX_GAIN_PGA_MIN_LF : RX_GAIN_PGA_MIN;
+    if (lf) {
+        // LNA steps with TIA 0 dB, the TIA at the end
+        fe[0] = 0; lna[0] = 0; tia[0] = 0;
+        for (unsigned i = 0; i < 14; i++) {
+            fe[1 + i] = RX_GAIN_IP(lna[i]);
+            lna[1 + i] = s_rx_gain_lna_db[1 + i];
+            tia[1 + i] = 0;
+        }
+        fe[15] = fe[14] + RX_GAIN_IP(tia[0]); lna[15] = -30; tia[15] = -3;
+        fe[16] = fe[14] + RX_GAIN_IP(tia[1]); lna[16] = -30; tia[16] = -12;
+    } else {
+        // TIA -3 and -12 dB, then the LNA steps
+        fe[0] = 0;                  lna[0] = 0; tia[0] = 0;
+        fe[1] = RX_GAIN_IP(tia[0]); lna[1] = 0; tia[1] = -3;
+        fe[2] = RX_GAIN_IP(tia[1]); lna[2] = 0; tia[2] = -12;
+        for (unsigned i = 0; i < 14; i++) {
+            fe[3 + i] = fe[2] + RX_GAIN_IP(lna[i]);
+            lna[3 + i] = s_rx_gain_lna_db[1 + i];
+            tia[3 + i] = -12;
+        }
+    }
+#undef RX_GAIN_IP
+
+    // From the lowest setting (the lowest state, PGA 0) up, a step at a time: a PGA step, or the next state up as soon as
+    // it can take over with the PGA at pga_min or above. The PGA code it starts with is the one that makes the
+    // step nearest to 1 dB
+    unsigned i = RX_GAIN_FE_STATES - 1;
+    int pga = 0, top = 0;
+    if (gain < 0)
+        gain = 0;
+
+    p.lna = lna[i];
+    p.tia = tia[i];
+    p.pga = pga;
+    while (i > 0 || pga < 31) {
+        bool up = false;
+        if (i > 0) {
+            // 0.001 dB: the gain wanted next, less the state above without the PGA
+            const int num = 10 * fe[i] + pga * RX_GAIN_PGA_STEP + 1000 - 10 * fe[i - 1];
+            const int q = (num < 0) ? -1 : (2 * num + RX_GAIN_PGA_STEP) / (2 * RX_GAIN_PGA_STEP);
+            if (q >= pga_min) {
+                i--;
+                pga = (q > 31) ? 31 : q;
+                up = true;
+            }
+        }
+        if (!up) {
+            if (pga >= 31)
+                break;
+            pga++;
+        }
+        top++;
+        if (top <= gain) {
+            p.lna = lna[i];
+            p.tia = tia[i];
+            p.pga = pga;
+        }
+    }
+    if (gain > top)
+        gain = top;
+
+    p.gain = gain;
+    p.top = top;
+    return p;
+}
+
+// A gain element set on its own: the channel isn't on the plan any more
+static void _rx_gain_auto_off(lms7002_dev_t *d, unsigned channel)
+{
+    if (channel & LMS7_CH_A)
+        d->rx_gain_auto[0] = 0;
+    if (channel & LMS7_CH_B)
+        d->rx_gain_auto[1] = 0;
+}
 
 int lms7002m_set_gain(lms7002_dev_t *d,
                      unsigned channel,
@@ -298,14 +455,37 @@ int lms7002m_set_gain(lms7002_dev_t *d,
         return res;
 
     switch (gain_type) {
-    case RFIC_LMS7_RX_AUTO_GAIN:
-        //TODO Implement RX auto gain
-        res = lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_LNA, (gain - 30) * 10, &aret);
-        actual = (aret + 300) / 10;
+    case RFIC_LMS7_RX_AUTO_GAIN: {
+        const struct rx_gain_plan p = _rx_gain_plan(d->rx_lo, gain);
+        int cur_lna = 0, cur_tia = 0;
+
+        // When the front end and the PGA move in opposite directions the one that lowers the gain goes first, so
+        // that the level dips between the two writes and doesn't jump up
+        res = res ? res : lms7002m_rfe_gain_get(&d->lmsstate, RFE_GAIN_LNA, &cur_lna);
+        res = res ? res : lms7002m_rfe_gain_get(&d->lmsstate, RFE_GAIN_TIA, &cur_tia);
+        const bool fe_down = 10 * (p.lna + p.tia) < cur_lna + cur_tia;
+        if (!fe_down) {
+            res = res ? res : lms7002m_rbb_pga(&d->lmsstate, 10 * p.pga);
+        }
+        res = res ? res : lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_LNA, 10 * p.lna, NULL);
+        res = res ? res : lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_TIA, 10 * p.tia, NULL);
+        if (fe_down) {
+            res = res ? res : lms7002m_rbb_pga(&d->lmsstate, 10 * p.pga);
+        }
+        USDR_LL_LOG(d->lmsstate.dev, "XDEV", USDR_LOG_INFO, "RX gain %d at %u MHz (top %d): LNA %d dB, TIA %d dB, PGA %d dB\n",
+                    p.gain, d->rx_lo / 1000000, p.top, p.lna, p.tia, p.pga);
+        // The plan depends on the frequency: kept to be set again when the RX LO moves
+        if (channel & LMS7_CH_A)
+            d->rx_gain_auto[0] = p.gain + 1;
+        if (channel & LMS7_CH_B)
+            d->rx_gain_auto[1] = p.gain + 1;
+        actual = p.gain;
         break;
+    }
     case RFIC_LMS7_RX_LNA_GAIN:
         res = lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_LNA, (gain - 30) * 10, &aret);
         actual = (aret + 300) / 10;
+        _rx_gain_auto_off(d, channel);
         break;
     case RFIC_LMS7_RX_TIA_GAIN:
         //gain = -clamp(gain, -12, 0);
@@ -313,11 +493,13 @@ int lms7002m_set_gain(lms7002_dev_t *d,
         //actual = -aret;
         res = lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_TIA, gain * 10, &aret);
         actual = aret / 10;
+        _rx_gain_auto_off(d, channel);
         break;
     case RFIC_LMS7_RX_PGA_GAIN:
         gain = clamp(gain, 0, 31);
         actual = gain;
         res = lms7002m_rbb_pga(&d->lmsstate, gain * 10);
+        _rx_gain_auto_off(d, channel);
         break;
     case RFIC_LMS7_RX_LB_GAIN:
         res = lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_RFB, gain * 10, &aret);
@@ -439,6 +621,12 @@ int lms7002m_fe_set_freq(lms7002_dev_t *d,
     if ((type == RFIC_LMS7_TX_AND_RX_TDD || type == RFIC_LMS7_TUNE_RX_FDD) &&
             (d->rx_run[0] || d->rx_run[1])) {
         res = _lms7002m_signal_event(d, XSDR_RX_LO_CHANGED);
+        // The RX gain plan goes by the frequency
+        for (unsigned ch = 0; !res && ch < 2; ch++) {
+            if (d->rx_gain_auto[ch])
+                res = lms7002m_set_gain(d, ch == 0 ? LMS7_CH_A : LMS7_CH_B, RFIC_LMS7_RX_AUTO_GAIN, d->rx_gain_auto[ch] - 1, NULL);
+        }
+        res = res ? res : lms7002m_mac_set(&d->lmsstate, LMS7_CH_AB);
         // The DC offset follows the LO
         res = res ? res : lms7002m_rx_dc_calibrate(d);
         if (res)

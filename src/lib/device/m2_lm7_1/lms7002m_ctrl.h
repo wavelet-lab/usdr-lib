@@ -92,6 +92,7 @@ struct lms7002_dev
     uint8_t trf_lb_atten : 6;
     //uint8_t rfe_lb_atten;
     uint8_t tx_loss[2]; // TX loss setiing for A & B
+    uint8_t rx_gain_auto[2]; // RX auto gain value of A & B plus 1; 0 when the RX gains were set one by one
 
     // Stream params
     uint8_t rxcgen_div;
