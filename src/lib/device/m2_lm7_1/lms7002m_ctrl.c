@@ -925,7 +925,7 @@ int lms7002m_rbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
 int lms7002m_tbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
 {
     lms7002m_lpf_params_t p;
-    lms7002m_tbb_path_t path = (bw > 200e6) ? TBB_BYP : (bw > 20e6) ? TBB_HBF : TBB_LAD;
+    lms7002m_tbb_path_t path = (bw > 200e6) ? TBB_BYP : (bw > LMS7002M_TBB_LAD_MAX) ? TBB_HBF : TBB_LAD;
     int res = 0;
 
     res = (res) ? res : lms7002m_tbb_lpf_def(bw, path == TBB_LAD, &p);

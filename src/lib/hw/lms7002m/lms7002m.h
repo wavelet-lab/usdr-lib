@@ -45,6 +45,7 @@ struct lms7002m_trf_cfg {
 struct lms7002m_tbb_cfg {
     uint8_t path : 2; // lms7002m_tbb_path_t
     uint8_t mode : 3; // lms7002m_tbb_mode_t
+    uint8_t ccal;     // CCAL_LPFLAD_TBB: the capacitors of all TBB filters, 0 .. 31 (16 after reset, about 1.5 % a step)
 };
 
 struct lms7002m_rbb_cfg {
@@ -419,11 +420,17 @@ typedef enum lms7002m_tbb_mode lms7002m_tbb_mode_t;
 // filter at all
 int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tbb_mode_t mode);
 
+// The TX filter for a bandwidth: r is RCAL of the ladder or the high band biquad, c the capacitors (CCAL_LPFLAD_TBB),
+// rcc the current amplifier gain (CG_IAMP_TBB)
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
+#define LMS7002M_TBB_CCAL_RESET 16
 // Where the analog filters of a bandwidth bw (the sample rate when none is set) are 3 dB down, RX chain and TX
 // baseband alike: 0.8 of it, what the digital decimation and interpolation filters pass
 #define LMS7002M_LPF_CORNER(bw)   ((unsigned)((bw) / 1.25))
+// The ladder is the TX filter up to here, the high band biquad above (it doesn't go under a corner of 26 MHz)
+#define LMS7002M_TBB_LAD_MAX 32000000u
+
 
 // Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);

@@ -7,6 +7,7 @@
 #include <usdr_logging.h>
 
 #include <string.h>
+#include <math.h>
 
 
 #define CLAMP(x, mi, ma) ((x) < (mi) ? (mi) : (x) > (ma) ? (ma) : (x))
@@ -142,6 +143,7 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     // The TBB the chip has after reset: on, the high band filter powered
     out->tbb[0].path = out->tbb[1].path = TBB_HBF;
     out->tbb[0].mode = out->tbb[1].mode = TBB_MODE_NORMAL;
+    out->tbb[0].ccal = out->tbb[1].ccal = LMS7002M_TBB_CCAL_RESET;
 
     out->reg_en_dir[0] = out->reg_en_dir[1] = 0;
     out->reg_rxtsp_dscpcfg[0] = out->reg_rxtsp_dscpcfg[1] = 0;
@@ -1186,11 +1188,11 @@ static uint32_t _lms7002m_tbb_en_reg(const lms7002m_state_t* m, unsigned i)
         mode != TBB_MODE_DISABLE && !m->tx_analog_off[i]);
 }
 
-// TBB_0x010A: the ladder bypass; the capacitors of the TBB filters at 0, the real pole stage with its capacitors
-// bypassed (TBB_LPFS5) and its resistor at 0
+// TBB_0x010A: the ladder bypass and the capacitors of the TBB filters. The real pole stage has its capacitors bypassed
+// (TBB_LPFS5) and its resistor at 0
 static uint32_t _lms7002m_tbb_lpf_reg(const lms7002m_state_t* m, unsigned i)
 {
-    return MAKE_LMS7002M_TBB_0x010A(TBB_0X010A_TSTIN_TBB_DISABLED, (m->tbb[i].path == TBB_BYP) ? 1 : 0, 0, 0);
+    return MAKE_LMS7002M_TBB_0x010A(TBB_0X010A_TSTIN_TBB_DISABLED, (m->tbb[i].path == TBB_BYP) ? 1 : 0, m->tbb[i].ccal, 0);
 }
 
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
@@ -2248,7 +2250,7 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
         m->tbb[i].mode = mode;
     }
 
-    // By channel: one of them may be held off by lms7002m_tx_analog_en(), and the paths can differ
+    // By channel: one of them may be held off by lms7002m_tx_analog_en(), and the capacitors can differ
     int res = _lms7002m_chan_reg_wr(m, _lms7002m_tbb_en_reg(m, 0), _lms7002m_tbb_en_reg(m, 1));
     res = res ? res : _lms7002m_chan_reg_wr(m, _lms7002m_tbb_lpf_reg(m, 0), _lms7002m_tbb_lpf_reg(m, 1));
     if (res)
@@ -2258,42 +2260,65 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
     return lms7002m_spi_post(m, &reg, 1);
 }
 
+// The resistors and the current amplifier gain of the TX filter as they were set before the corners were measured
+// (the fits of the Lime MCU taken at bw itself, the ladder up to 20 MHz), kept for the gain they give
+static void _lms7002m_tbb_lpf_lime(unsigned bw, bool lpf_l, int *r, int *cg)
+{
+    const double f = bw / 1e6;
+    if (lpf_l) {
+        *r = (int)(f*f*f*f*1.29858903647958E-16 - f*f*f*0.000110746929967704 + f*f*0.00277593485991029 + f*21.0384293169607 - 48.4092606238297);
+        *cg = (int)((bw + 1000000) / 2000000);
+    } else {
+        *r = (int)(f*f*f*f*1.10383261611112E-06 - f*f*f*0.000210800032517545 + f*f*0.0190494874803309 + f*1.43317445923528 - 47.6950779298333);
+        *cg = (int)((bw + 500000) / 1000000);
+    }
+    *r = CLAMP(*r, 0, 255);
+    *cg = CLAMP(*cg, 1, 63);
+}
+
+// The TX baseband (current amplifier, filter, real pole stage), measured on xSDR at CCAL 16 through the baseband
+// loopback and on the RF output, which agree within 2 % on the ladder and read the biquad 4 .. 6 % lower on RF:
+//  - 3 dB down at a + b * RCAL + c * RCAL^2: the ladder from 3.3 MHz (RCAL 0) to 22.3 MHz (255) within 2 %, the biquad
+//    from 32 MHz (0) to 56 MHz (45) within 1.5 %; above that the biquad flattens out at about 80 MHz, and below
+//    26 MHz it doesn't go at all (RCAL 0, CCAL 31)
+//  - the ladder peaks under its corner: 0.5 dB at RCAL 90, 1.1 at 170, 2.2 at 255; the biquad doesn't
+//  - the capacitors go as CCAL + 54 (CCAL 0 / 31: the corner 1.3 / 0.82 times the one at 16) and don't move the gain
+//  - the passband gain goes as CG_IAMP * g / (RCAL + r0): it is 9.5 dB higher in the ladder than in the biquad at
+//    RCAL 0 and the same CG_IAMP
+struct tbb_fit { double a, b, c, g, r0; };
+static const struct tbb_fit s_tbb_lad = { 3.298e6, 0.06730e6, 2.80e-5 * 1e6, 34.65, 45 };
+static const struct tbb_fit s_tbb_hbf = { 32.27e6, 0.5370e6, 0, 15.49, 60 };
+#define TBB_CCAL_C0  54.0
+
+static double _tbb_corner(const struct tbb_fit *t, double r)
+{
+    return t->a + t->b * r + t->c * r * r;
+}
+
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params)
 {
-    if (lpf_l) {
-        if (bw < 1000000)
-            bw = 1000000;
-        else if (bw > 20000000)
-            bw = 20000000;
+    const struct tbb_fit *t = lpf_l ? &s_tbb_lad : &s_tbb_hbf;
+    bw = lpf_l ? CLAMP(bw, 1000000u, LMS7002M_TBB_LAD_MAX) : CLAMP(bw, LMS7002M_TBB_LAD_MAX, 80000000u);
 
-        const double f = bw/1e6;
-        const double p1 = 1.29858903647958E-16;
-        const double p2 = -0.000110746929967704;
-        const double p3 = 0.00277593485991029;
-        const double p4 = 21.0384293169607;
-        const double p5 = -48.4092606238297;
-        int rcal_lpflad_tbb = (int)(f*f*f*f*p1 + f*f*f*p2 + f*f*p3 + f*p4 + p5);
-        params->r = rcal_lpflad_tbb;
-        params->rcc = (bw + 1000000) / 2000000;
-    } else {
-        if (bw < 20000000)
-            bw = 20000000;
-        else if (bw > 80000000)
-            bw = 80000000;
-
-        const double f = bw/1e6;
-        const double p1 = 1.10383261611112E-06;
-        const double p2 = -0.000210800032517545;
-        const double p3 = 0.0190494874803309;
-        const double p4 = 1.43317445923528;
-        const double p5 = -47.6950779298333;
-        int rcal_lpfh_tbb = (int)(f*f*f*f*p1 + f*f*f*p2 + f*f*p3 + f*p4 + p5);
-        params->r = rcal_lpfh_tbb;
-        params->rcc = (bw + 500000) / 1000000;
+    // 3 dB down at the corner, LMS7002M_LPF_CORNER(bw); past the ends of RCAL the capacitors take it on
+    const double fc = LMS7002M_LPF_CORNER(bw);
+    double r = (t->c != 0) ? (-t->b + sqrt(t->b * t->b - 4 * t->c * (t->a - fc))) / (2 * t->c) : (fc - t->a) / t->b;
+    double c = LMS7002M_TBB_CCAL_RESET;
+    if (r < 0 || r > 255) {
+        r = (r < 0) ? 0 : 255;
+        c = (LMS7002M_TBB_CCAL_RESET + TBB_CCAL_C0) * _tbb_corner(t, r) / fc - TBB_CCAL_C0;
     }
+    params->r = (unsigned)CLAMP(lround(r), 0, 255);
+    params->c = (unsigned)CLAMP(lround(c), 0, 31);
 
-    params->r = CLAMP(params->r, 0, 255);
-    params->rcc = CLAMP(params->rcc, 1, 63);
+    // The gain the bandwidth had before: the current amplifier makes up for the resistors (and for the filter
+    // between 20 and 32 MHz, which was the biquad)
+    int r_lime, cg_lime;
+    const bool lime_l = bw <= 20000000u;
+    const struct tbb_fit *tl = lime_l ? &s_tbb_lad : &s_tbb_hbf;
+    _lms7002m_tbb_lpf_lime(lime_l ? bw : CLAMP(bw, 20000000u, 80000000u), lime_l, &r_lime, &cg_lime);
+    const double gain = cg_lime * tl->g / (r_lime + tl->r0);
+    params->rcc = (unsigned)CLAMP(lround(gain * (params->r + t->r0) / t->g), 1, 63);
     return 0;
 }
 
@@ -2304,7 +2329,7 @@ static int _lms7002m_tbb_iamp_wr(lms7002m_state_t* m, const lms7002m_lpf_params_
     if (_lms7002m_is_none(m))
         return -EINVAL;
 
-    uint32_t regs[2 * 3 + 1], j = 0;
+    uint32_t regs[2 * 4 + 1], j = 0;
     for (unsigned i = 0; i < 2; i++) {
         if (!_lms7002m_check_chan(m, i))
             continue;
@@ -2315,6 +2340,7 @@ static int _lms7002m_tbb_iamp_wr(lms7002m_state_t* m, const lms7002m_lpf_params_
         regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
         if (lpf) {
             regs[j++] = MAKE_LMS7002M_TBB_0x0109(lpf->r, lpf->r);
+            regs[j++] = _lms7002m_tbb_lpf_reg(m, i);
         }
         regs[j++] = MAKE_LMS7002M_TBB_0x0108((unsigned)gc, 12, 12);
     }
@@ -2326,8 +2352,10 @@ static int _lms7002m_tbb_iamp_wr(lms7002m_state_t* m, const lms7002m_lpf_params_
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params)
 {
     for (unsigned i = 0; i < 2; i++) {
-        if (_lms7002m_check_chan(m, i))
-            m->reg_tbb_gc[i] = params.rcc;
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+        m->reg_tbb_gc[i] = params.rcc;
+        m->tbb[i].ccal = (uint8_t)CLAMP(params.c, 0, 31);
     }
     return _lms7002m_tbb_iamp_wr(m, &params);
 }
