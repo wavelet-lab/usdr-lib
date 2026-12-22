@@ -73,6 +73,8 @@ struct xsdr_dev
 
     int lmlcal_tx_phase;
     int lmlcal_rx_phase;
+    // Counts the LFSR checker shows right after its start, see _xsdr_lfsr_checker_start()
+    uint32_t lfsr_base[4];
 
     bool afe_active;
     bool cfg_srate_siso_rx;

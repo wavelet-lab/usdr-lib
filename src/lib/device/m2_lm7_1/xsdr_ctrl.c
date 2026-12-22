@@ -674,6 +674,36 @@ int xsdr_txphase_ovr(xsdr_dev_t *d, unsigned v)
     return res;
 }
 
+// In some sessions a lane of the LFSR checker comes up with a few errors already counted
+// (1..3 seen, the same at every phase, on lane 2) and stays there. Looking for exactly zero
+// then fails at every phase and the calibration goes through its passes for nothing, up to
+// 44 s. Take the counts right after the start as a baseline and judge what adds up after it
+enum {
+    LFSR_STARTUP_ERRS_MAX = 8,  // More than this at the start isn't a start-up offset
+};
+
+static int _xsdr_lfsr_checker_start(xsdr_dev_t *d)
+{
+    int res = 0;
+    res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+    res = res ? res : usleep(100);
+    res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, d->lfsr_base);
+    for (unsigned i = 0; i < 4; i++) {
+        if (res || d->lfsr_base[i] > LFSR_STARTUP_ERRS_MAX)
+            d->lfsr_base[i] = 0;
+    }
+    return res;
+}
+
+static int _xsdr_lfsr_errs(xsdr_dev_t *d, unsigned errs[4])
+{
+    int res = xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+    for (unsigned i = 0; !res && i < 4; i++) {
+        errs[i] = (errs[i] >= d->lfsr_base[i]) ? errs[i] - d->lfsr_base[i] : errs[i];
+    }
+    return res;
+}
+
 static int _xsdr_calibrate_txlfsr_check(xsdr_dev_t *d, unsigned check_to,
                                         unsigned errs[4], unsigned *piqserrs,
                                         uint64_t *pbadness, unsigned *cycles)
@@ -687,12 +717,12 @@ static int _xsdr_calibrate_txlfsr_check(xsdr_dev_t *d, unsigned check_to,
     res = res ? res : lms7002m_limelight_fifo_reset(&d->base.lmsstate, true, true);
     res = res ? res : _xsdr_rxserdes_reset(d); // In case of RX-TX in the same MMCM
     res = res ? res : usleep(20);
-    res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+    res = res ? res : _xsdr_lfsr_checker_start(d);
     //res = res ? res : xsdr_phy_en_iqab_checker_mimo(d, true);
 
     for (w = 0; w < check_to; w++) {
         res = res ? res : usleep(100);
-        res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+        res = res ? res : _xsdr_lfsr_errs(d, errs);
         if (res || (d->dpump ? !noerrors_v2(errs, pbadness) : !noerrors_v4(errs, pbadness)) /*|| *piqserrs*/) {
             break;
         }
@@ -806,11 +836,11 @@ recalibrate_rx:
                     res = res ? res : lms7002m_limelight_fifo_reset(&d->base.lmsstate, true, true);
                     res = res ? res : _xsdr_rxserdes_reset(d);
                     res = res ? res : usleep(10);
-                    res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+                    res = res ? res : _xsdr_lfsr_checker_start(d);
 
                     for (w = 0; w < check_to; w++) {
                         res = res ? res : usleep(100);
-                        res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+                        res = res ? res : _xsdr_lfsr_errs(d, errs);
                         if (res || (d->dpump ? !noerrors_v2(errs, &badness) : !noerrors_v4(errs, &badness))) {
                             break;
                         }
@@ -860,13 +890,13 @@ recalibrate_rx:
                 res = res ? res : lms7002m_limelight_fifo_reset(&d->base.lmsstate, true, true);
                 res = res ? res : _xsdr_rxserdes_reset(d);
                 res = res ? res : usleep(10);
-                res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+                res = res ? res : _xsdr_lfsr_checker_start(d);
 
                 uint64_t badness = UINT64_MAX;
                 unsigned w;
                 for (w = 0; w < check_to; w++) {
                     res = res ? res : usleep(100);
-                    res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+                    res = res ? res : _xsdr_lfsr_errs(d, errs);
                     if (res || (d->dpump ? !noerrors_v2(errs, &badness) : !noerrors_v4(errs, &badness))) {
                         break;
                     }
@@ -919,10 +949,10 @@ recalibrate_rx:
                         res = res ? res : lms7002m_limelight_fifo_reset(&d->base.lmsstate, true, true);
                         res = res ? res : _xsdr_rxserdes_reset(d);
                         res = res ? res : usleep(10);
-                        res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+                        res = res ? res : _xsdr_lfsr_checker_start(d);
                         for (w = 0; w < check_to; w++) {
                             res = res ? res : usleep(100);
-                            res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+                            res = res ? res : _xsdr_lfsr_errs(d, errs);
                             if (res || (d->dpump ? !noerrors_v2(errs, &badness) : !noerrors_v4(errs, &badness))) {
                                 break;
                             }
@@ -994,9 +1024,9 @@ recalibrate_rx:
 
                                 res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, true, true);
                                 res = res ? res : usleep(10);
-                                res = res ? res : xsdr_phy_en_lfsr_checker_mimo(d, true);
+                                res = res ? res : _xsdr_lfsr_checker_start(d);
                                 res = res ? res : usleep(100);
-                                res = res ? res : xsdr_phy_lfsr_mimo_state(d, LFSR_CNTR_BER, errs);
+                                res = res ? res : _xsdr_lfsr_errs(d, errs);
 
                                 USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d ABIQ=%d [%6d/%6d/%6d/%6d] \n", ph - 1, iqserrs,
                                             errs[0], errs[1], errs[2], errs[3]);
