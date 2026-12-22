@@ -99,7 +99,8 @@ struct lms7002m_lml_map {
 };
 typedef struct lms7002m_lml_map lms7002m_lml_map_t;
 
-int lms7002m_limelight_toggle_ntx(lms7002m_state_t* m);
+struct lms7002m_limelight_conf;
+int lms7002m_limelight_toggle_ntx(lms7002m_state_t* m, const struct lms7002m_limelight_conf* params);
 int lms7002m_limelight_reset(lms7002m_state_t* m);
 int lms7002m_limelight_fifo_reset(lms7002m_state_t* m, bool rx, bool tx);
 int lms7002m_limelight_l_reset(lms7002m_state_t* m, bool rx, bool tx);
@@ -116,7 +117,12 @@ struct lms7002m_limelight_conf {
     uint8_t rxdiv;
     uint8_t txdiv;
 
-    uint8_t txtspdelay;
+    // TXTSP clock inversion (CDSN_TXxTSP) and delay (CDS_TXxTSP), set for each channel on
+    // its own: the settings that work for A and for B are different
+    uint8_t ntxatsp : 1;
+    uint8_t ntxbtsp : 1;
+    uint8_t txatspdelay;
+    uint8_t txbtspdelay;
     uint8_t txlmldelay;
 };
 typedef struct lms7002m_limelight_conf lms7002m_limelight_conf_t;
@@ -125,6 +131,7 @@ int lms7002m_limelight_configure(lms7002m_state_t* m, lms7002m_limelight_conf_t 
 int lms7002m_limelight_map(lms7002m_state_t* m, bool sisol1m, bool sisol2m, lms7002m_lml_map_t l1m, lms7002m_lml_map_t l2m);
 int lms7002m_limelight_switch_rx_mode(lms7002m_state_t* m, lms7002m_limelight_conf_t params);
 int lms7002m_limelight_toggle_tsp_clk(lms7002m_state_t* m, lms7002m_limelight_conf_t params, uint8_t set);
+// Updates TXTSP clock inversion and delay of both channels
 int lms7002m_limelight_upd_delay(lms7002m_state_t* m, lms7002m_limelight_conf_t params);
 
 // CGEN

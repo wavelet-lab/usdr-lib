@@ -1084,7 +1084,28 @@ int lms7002m_samplerate(lms7002_dev_t *d,
     cfg.rxdiv = rxtsp_div;
     cfg.rxsisoddr = sisoddr_rx;
     cfg.txsisoddr = sisoddr_tx;
-    cfg.txtspdelay = (txrate > 40e6 && txrate < 45e6) ? 2 : 1; // (txrate < 45e6) ? 3 : (txrate < 99e6) ? 1 : 0;
+    // TXTSP clock inversion and delay decide whether a channel takes samples from LML
+    // correctly, and the settings that work are different for A and B. Measured on xSDR at
+    // CGEN 256..730 MHz, 6..12 TXTSP + LML logic resets for every setting:
+    //   B, inverted clock: there's a band of delays where it never aligns, and the band
+    //      moves down as CGEN goes up: delay 3 at 563..640 MHz, delays 2-3 at 590..690,
+    //      delays 1-3 at 627..640, delays 0-1 from 665. Delay 0 works at 256..650
+    //   B, non-inverted clock: any delay works at 512..704; delay 3 at 360..730, and no
+    //      delay does at 294..345
+    //   A, inverted clock: always aligns, but the signal is a bit worse at the delay where
+    //      the band of B starts (delay 1 at 640, delay 0 at 704)
+    //   A, non-inverted clock: fails with delays 0-1 at 512..730 and with 2-3 at 384..480
+    // The old common setting (inverted, delay 1, or 2 for 40..45 MSPS on LML) put B inside
+    // the band at CGEN 640..704
+    cfg.ntxatsp = 1;
+    cfg.txatspdelay = (cgen_rate > 645e6) ? 3 : 0;
+    if (cgen_rate < 540e6) {
+        cfg.ntxbtsp = 1;
+        cfg.txbtspdelay = 0;
+    } else {
+        cfg.ntxbtsp = 0;
+        cfg.txbtspdelay = 3;
+    }
     cfg.txlmldelay = 0; //(txrate < 45e6) ? 0 : (txrate < 99e6) ? 3 : 0;
 
     res = lms7002m_limelight_configure(&d->lmsstate, cfg);

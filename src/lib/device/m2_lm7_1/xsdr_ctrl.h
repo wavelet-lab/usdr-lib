@@ -264,6 +264,7 @@ int xsdr_reset_extfe(xsdr_dev_t *d);
 // Wait for TXTSP and RXTSP BIST to finish on both channels; leaves MAC at AB
 int xsdr_tsp_bist_wait(xsdr_dev_t *d);
 
+// Check TXTSP alignment of running TX channels; fix != 0 resets TXTSP until they're good
 int xsdr_check_rxtx_quality(xsdr_dev_t *d, int fix);
 
 #ifndef NO_IGPO

@@ -383,6 +383,10 @@ static bool _lms7002m_is_none(lms7002m_state_t* m)
     return (GET_LMS7002M_LML_0X0020_MAC(m->reg_mac) == LMS7_CH_NONE);
 }
 
+// NOTE: the reset bits of 0x0020 are active low, so the two functions below write the value
+// that is there already and reset nothing. Real pulses (with TSP configuration put back after
+// MRST) were tried on xSDR and changed neither TX alignment nor RX, see
+// lms7002m_limelight_l_reset() for the one reset that is needed
 int lms7002m_limelight_reset(lms7002m_state_t* m)
 {
     uint16_t reg_mac_rst = m->reg_mac;
@@ -425,43 +429,33 @@ int lms7002m_limelight_fifo_reset(lms7002m_state_t* m, bool rx, bool tx)
 
 int lms7002m_limelight_l_reset(lms7002m_state_t* m, bool rx, bool tx)
 {
+    // LRST_xx are active low: they reset the logic of the channel datapath and
+    // leave its configuration registers alone (those are under MRST_xx)
     uint16_t reg_mac_rst = m->reg_mac;
     if (rx) {
-        SET_LMS7002M_LML_0X0020_LRST_RX_B(reg_mac_rst, 1);
-        SET_LMS7002M_LML_0X0020_LRST_RX_A(reg_mac_rst, 1);
+        SET_LMS7002M_LML_0X0020_LRST_RX_B(reg_mac_rst, 0);
+        SET_LMS7002M_LML_0X0020_LRST_RX_A(reg_mac_rst, 0);
     }
     if (tx) {
-        SET_LMS7002M_LML_0X0020_LRST_TX_B(reg_mac_rst, 1);
-        SET_LMS7002M_LML_0X0020_LRST_TX_A(reg_mac_rst, 1);
+        SET_LMS7002M_LML_0X0020_LRST_TX_B(reg_mac_rst, 0);
+        SET_LMS7002M_LML_0X0020_LRST_TX_A(reg_mac_rst, 0);
     }
 
     uint32_t regs[] = {
-        // Reset LML FIFO
         MAKE_LMS7002M_REG_WR(LML_0x0020, reg_mac_rst),
-        //MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac),
-    };
-
-     lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
-
-
-     usleep(1000);
-
-    uint32_t regs2[] = {
-        // Reset LML FIFO
-        //MAKE_LMS7002M_REG_WR(LML_0x0020, reg_mac_rst),
         MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac),
     };
 
-
-    return lms7002m_spi_post(m, regs2, SIZEOF_ARRAY(regs2));
-
+    return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
 }
 
-int lms7002m_limelight_toggle_ntx(lms7002m_state_t* m)
+int lms7002m_limelight_toggle_ntx(lms7002m_state_t* m, const lms7002m_limelight_conf_t* params)
 {
+    // The second write used to leave TXTSP clock of both channels non-inverted for the rest
+    // of the session, which breaks channel A; restore the configured inversion instead
     uint32_t regs[] = {
         MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1),
-        MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1),
+        MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, params->ntxbtsp, params->ntxatsp, 1, 1, 1, 1, 1, 1, 1, 1),
     };
 
     return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
@@ -496,7 +490,8 @@ int lms7002m_limelight_toggle_tsp_clk(lms7002m_state_t* m, lms7002m_limelight_co
 int lms7002m_limelight_upd_delay(lms7002m_state_t* m, lms7002m_limelight_conf_t params)
 {
     uint32_t regs[] = {
-        MAKE_LMS7002M_CDS_0x00AE(params.txtspdelay, params.txtspdelay, 0, 0, params.txlmldelay, params.txlmldelay, 0, 0),
+        MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, params.ntxbtsp, params.ntxatsp, 1, 1, 1, params.txsisoddr && params.txdiv == 1 ? 0 : 1, 1, params.rxsisoddr && params.rxdiv == 1 ? 0 : 1, 1, 1),
+        MAKE_LMS7002M_CDS_0x00AE(params.txbtspdelay, params.txatspdelay, 0, 0, params.txlmldelay, params.txlmldelay, 0, 0),
     };
     return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
 }
@@ -555,8 +550,8 @@ int lms7002m_limelight_configure(lms7002m_state_t* m, lms7002m_limelight_conf_t 
                                  (params.txdiv > 1) ? 1u : 0,
                                  (params.rxdiv > 1) ? 1u : 0),
         MAKE_LMS7002M_LML_0x002C( params.txdiv / 2u - 1u, params.rxdiv / 2u - 1u ),
-        MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, 1, 1, 1, 1, 1, params.txsisoddr && params.txdiv == 1 ? 0 : 1, 1, params.rxsisoddr && params.rxdiv == 1 ? 0 : 1, 1, 1),
-        MAKE_LMS7002M_CDS_0x00AE(params.txtspdelay, params.txtspdelay, 0, 0, params.txlmldelay, params.txlmldelay, 0, 0),
+        MAKE_LMS7002M_CDS_0x00AD(0, 0, 0, params.ntxbtsp, params.ntxatsp, 1, 1, 1, params.txsisoddr && params.txdiv == 1 ? 0 : 1, 1, params.rxsisoddr && params.rxdiv == 1 ? 0 : 1, 1, 1),
+        MAKE_LMS7002M_CDS_0x00AE(params.txbtspdelay, params.txatspdelay, 0, 0, params.txlmldelay, params.txlmldelay, 0, 0),
         MAKE_LMS7002M_REG_WR(LML_0x0020, reg_mac),
         MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac)
     };

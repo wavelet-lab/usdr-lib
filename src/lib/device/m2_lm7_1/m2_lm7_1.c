@@ -1595,6 +1595,11 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         }
 
         *out_handle = d->rx;
+
+        if (d->tx) {
+            // LML was recalibrated with TX running and TXTSP was reset on the way
+            res = res ? res : xsdr_check_rxtx_quality(&d->xdev, 1);
+        }
     } else if (strstr(sid, "tx") != NULL) {
         if (d->tx) {
             return -EBUSY;
@@ -1658,6 +1663,9 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : lms7002m_dc_corr_en(&d->xdev.base.lmsstate, d->xdev.base.rx_run[0], d->xdev.base.rx_run[1], d->xdev.base.tx_run[0], d->xdev.base.tx_run[1]);
         res = res ? res : usleep(2000);
         res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
+
+        // LML and its clocks are final now: make sure both TXTSP are aligned
+        res = res ? res : xsdr_check_rxtx_quality(&d->xdev, 1);
     }
 
     return res;

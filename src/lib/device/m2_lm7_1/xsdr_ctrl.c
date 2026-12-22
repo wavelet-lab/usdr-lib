@@ -322,13 +322,14 @@ int xsdr_phy_load_iqab_check(xsdr_dev_t *d)
     return res;
 }
 
-int xsdr_phy_load_sincos_64(xsdr_dev_t *d, uint32_t amp)
+// Fills the 64 entries pattern generator with a tone, period must divide 64
+static int _xsdr_phy_load_sincos(xsdr_dev_t *d, uint32_t amp, unsigned period)
 {
     int res = 0;
     const unsigned P = 64;
     for (unsigned u = 0; u < P; u++) {
         float s, c;
-        float phase = 2 * M_PI * u / P;
+        float phase = 2 * M_PI * u / period;
         sincosf(phase, &s, &c);
 
         int32_t i_s = amp * s;
@@ -340,6 +341,11 @@ int xsdr_phy_load_sincos_64(xsdr_dev_t *d, uint32_t amp)
         res = res ? res : xsdr_phy_tx_reg(d, PHY_REG_IQAB_PSHB, data);
     }
     return res;
+}
+
+int xsdr_phy_load_sincos_64(xsdr_dev_t *d, uint32_t amp)
+{
+    return _xsdr_phy_load_sincos(d, amp, 64);
 }
 
 static int _xsdr_rxserdes_reset(xsdr_dev_t *d) {
@@ -709,6 +715,8 @@ int xsdr_bb_loopback(xsdr_dev_t *d)
     return res;
 }
 
+static int _xsdr_txtsp_realign(xsdr_dev_t *d);
+
 static int _xsdr_calibrate_lml(xsdr_dev_t *d)
 {
     lldev_t dev = d->base.lmsstate.dev;
@@ -1023,7 +1031,7 @@ recalibrate_rx:
                     }
                 }
                 // Try to toggle clock inversion
-                res = res ? res : lms7002m_limelight_toggle_ntx(&d->base.lmsstate);
+                res = res ? res : lms7002m_limelight_toggle_ntx(&d->base.lmsstate, &d->base.lml_mode);
                 check_rx = true;
             }
             USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "Restoring TX phase to %d (bandness=%" PRId64 ")\n",
@@ -1058,7 +1066,7 @@ recalibrate_rx:
 
             res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
             // Reset TXP block since we may had clock discontinuity
-            res = res ? res : lms7002m_xxtsp_reset(&d->base.lmsstate, LMS_TXTSP);
+            res = res ? res : _xsdr_txtsp_realign(d);
             res = res ? res : lms7002m_xxtsp_reset(&d->base.lmsstate, LMS_RXTSP);
 
             // Sometimes TxTSP can get off by 1TSP clock, we need to preventevly reset the path
@@ -1091,7 +1099,7 @@ no_tx:
 }
 
 #define CAPTURE_SIZE 128
-int xsdr_capture_rxiq(xsdr_dev_t* d, uint32_t *cha, uint32_t *chb)
+static int _xsdr_capture_rxiq(xsdr_dev_t* d, unsigned acc, uint32_t *cha, uint32_t *chb)
 {
     uint32_t tmp_a[CAPTURE_SIZE];
     uint32_t tmp_b[CAPTURE_SIZE];
@@ -1106,7 +1114,6 @@ int xsdr_capture_rxiq(xsdr_dev_t* d, uint32_t *cha, uint32_t *chb)
     memset(i_b, 0, sizeof(i_b));
     memset(q_b, 0, sizeof(q_b));
 
-    const unsigned acc = 8;
     for (w = 0; w < (1 << acc); w++) {
         // 64 points @40msps -- 1
         xsdr_phy_capture_start(d, 1);
@@ -1145,51 +1152,77 @@ int xsdr_capture_rxiq(xsdr_dev_t* d, uint32_t *cha, uint32_t *chb)
     return 0;
 }
 
-int xsdr_check_tx_quality(xsdr_dev_t* d, unsigned chmsk, unsigned period, float* score)
+int xsdr_capture_rxiq(xsdr_dev_t* d, uint32_t *cha, uint32_t *chb)
+{
+    return _xsdr_capture_rxiq(d, 8, cha, chb);
+}
+
+struct txq_meas {
+    float amp;    // Tone amplitude
+    float div;    // Amplitude deviation
+    float mse;    // Error of the best tone fit
+    float d_i;    // Maximum error to the fit
+    float avg_i;  // DC
+    float avg_q;
+    float norm;   // Resulting score, the lower the better
+};
+
+static int _xsdr_tx_quality_calc(const uint32_t* raw, unsigned period, struct txq_meas* m)
+{
+    cfolat64_t fch[CAPTURE_SIZE];
+    float phase;
+    int res;
+
+    convert_dump12_to_cfloat(raw, fch, CAPTURE_SIZE);
+    cal_remove_dc(fch, CAPTURE_SIZE, &m->avg_i, &m->avg_q);
+    calculate_mean_s_std(fch, CAPTURE_SIZE, &m->amp, &m->div);
+
+    res = cal_find_best_fit(fch, CAPTURE_SIZE, m->amp, period, &m->mse, &phase);
+    if (res)
+        return res;
+
+    m->d_i = cal_max_amp_error(fch, CAPTURE_SIZE, m->amp, period, phase);
+
+    float r_amp = m->div / m->amp;
+    float r_di = m->d_i / m->amp;
+    float r_mse = m->mse / CAPTURE_SIZE / m->amp;
+    m->norm = sqrt(r_amp * r_amp + r_di * r_di + r_mse * r_mse);
+    return 0;
+}
+
+// Captures aren't aligned to the tone phase, so they can't be averaged: judge each one
+// on its own and report the worst
+#define TXQ_CAPTURES 4
+
+// score[0] is for channel A, score[1] for B; the lower the better
+int xsdr_check_tx_quality(xsdr_dev_t* d, unsigned period, float score[2])
 {
     uint32_t cha[CAPTURE_SIZE], chb[CAPTURE_SIZE];
     int res = 0;
-    cfolat64_t fcha[CAPTURE_SIZE], fchb[CAPTURE_SIZE];
-    float a_amp, a_div, b_amp, b_div;
     lldev_t dev = d->base.lmsstate.dev;
-    float scale = 2048;
-    float mse_min_a, mse_min_b;
-    float phase_a, phase_b;
-    float avg_i_a, avg_q_a, avg_i_b, avg_q_b;
+    const float scale = 2048;
+    struct txq_meas a, b, wa, wb;
 
-    res = res ? res : xsdr_capture_rxiq(d, cha, chb);
-    if (res)
-        return res;
+    for (unsigned i = 0; i < TXQ_CAPTURES; i++) {
+        res = res ? res : _xsdr_capture_rxiq(d, 0, cha, chb);
+        res = res ? res : _xsdr_tx_quality_calc(cha, period, &a);
+        res = res ? res : _xsdr_tx_quality_calc(chb, period, &b);
+        if (res)
+            return res;
 
-    convert_dump12_to_cfloat(cha, fcha, CAPTURE_SIZE);
-    convert_dump12_to_cfloat(chb, fchb, CAPTURE_SIZE);
+        // A NaN (no signal at all) counts as the worst
+        if (i == 0 || !(a.norm <= wa.norm))
+            wa = a;
+        if (i == 0 || !(b.norm <= wb.norm))
+            wb = b;
+    }
 
-    cal_remove_dc(fcha, CAPTURE_SIZE, &avg_i_a, &avg_q_a);
-    cal_remove_dc(fchb, CAPTURE_SIZE, &avg_i_b, &avg_q_b);
+    USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "CHA: { A=%.1f D=%.3f MSE=%.3f I=%.3f [%.1f %.1f] => %.4f}  CHB: { A=%.1f D=%.3f MSE=%.3f  I=%.3f [%.1f %.1f] => %.4f}\n",
+                wa.amp * scale, wa.div * scale, wa.mse, wa.d_i * scale, wa.avg_i * scale, wa.avg_q * scale, wa.norm,
+                wb.amp * scale, wb.div * scale, wb.mse, wb.d_i * scale, wb.avg_i * scale, wb.avg_q * scale, wb.norm);
 
-    calculate_mean_s_std(fcha, CAPTURE_SIZE, &a_amp, &a_div);
-    calculate_mean_s_std(fchb, CAPTURE_SIZE, &b_amp, &b_div);
-
-    res = res ? res : cal_find_best_fit(fcha, CAPTURE_SIZE, a_amp, period, &mse_min_a, &phase_a);
-    res = res ? res : cal_find_best_fit(fchb, CAPTURE_SIZE, b_amp, period, &mse_min_b, &phase_b);
-    if (res)
-        return res;
-
-    float d_i_a = cal_max_amp_error(fcha, CAPTURE_SIZE, a_amp, period, phase_a);
-    float d_i_b = cal_max_amp_error(fchb, CAPTURE_SIZE, b_amp, period, phase_b);
-
-    float r_amp_a = a_div / a_amp, r_amp_b = b_div / b_amp;
-    float r_di_a = d_i_a / a_amp, r_di_b = d_i_b / b_amp;
-    float r_mse_a = mse_min_a / CAPTURE_SIZE / a_amp, r_mse_b = mse_min_b / CAPTURE_SIZE / b_amp;
-    float norm_a = sqrt(r_amp_a*r_amp_a + r_di_a*r_di_a + r_mse_a*r_mse_a);
-    float norm_b = sqrt(r_amp_b*r_amp_b + r_di_b*r_di_b + r_mse_b*r_mse_b);
-
-    USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "CHA: { A=%.1f D=%.3f MSE=%.3f I=%.3f [%.1f %.1f] => %.4f}  CHB: { A=%.1f D=%.3f MSE=%.3f  I=%.3f [%.1f %.1f] => %.4f}\n",
-                a_amp * scale, a_div * scale, mse_min_a, d_i_a * scale, avg_i_a * scale,  avg_q_a * scale, norm_a,
-                b_amp * scale, b_div * scale, mse_min_b, d_i_b * scale, avg_i_b * scale,  avg_q_b * scale, norm_b
-                );
-
-    *score = norm_a;
+    score[0] = wa.norm;
+    score[1] = wb.norm;
     return res;
 }
 
@@ -1231,36 +1264,174 @@ int xsdr_tsp_bist_wait(xsdr_dev_t *d)
     return res;
 }
 
+// TXTSP takes samples from LML on a clock derived from the DAC clock. After a clock change
+// or a TXTSP reset either channel may come up misaligned to it (the port carries a bare
+// carrier, a raised noise floor or copies of the signal) or with I and Q skewed against each
+// other (image at -10 dBc). Reset of the LML logic following TXTSP reset brings both channels
+// to the good state, provided TSP clock delay is right for the clock plan
+static int _xsdr_txtsp_realign(xsdr_dev_t *d)
+{
+    int res = 0;
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
+    res = res ? res : lms7002m_xxtsp_reset(&d->base.lmsstate, LMS_TXTSP);
+    res = res ? res : lms7002m_limelight_l_reset(&d->base.lmsstate, false, true);
+    res = res ? res : usleep(100);
+    return res;
+}
+
+enum {
+    // Test tone period in LML samples; a short one makes I/Q skew stand out
+    TXQ_PERIOD = 16,
+    // Baseband filters for the test; the wide ones overload RX in loopback
+    TXQ_BB_BW = 10000000,
+    // Realign attempts with the configured TSP clock setting, and with each of the other
+    // seven (inversion x delay) for the channel that fails
+    TXQ_TRIES_CFG = 4,
+    TXQ_TRIES_ALT = 2,
+    TXQ_TRIES_MAX = TXQ_TRIES_CFG + 7 * TXQ_TRIES_ALT,
+};
+// Measured on xSDR with TXQ_PERIOD tone: an aligned channel scores 0.017 .. 0.045,
+// one with I/Q skew 0.12 .. 0.32, a misaligned one 0.4 and more
+#define TXQ_SCORE_GOOD      0.08f
+// An aligned channel that scores above this sits on a TSP clock delay next to its dead band
+// (0.05 .. 0.10 there). Where that delay is depends on CGEN, LML rate and the 1.25V rail, e.g.
+// channel A at 82 MSPS: delay 2 at 1360 mV, delay 3 at 1420 mV
+#define TXQ_SCORE_CLEAN     0.05f
+
+// Try the other TSP clock delays for a channel that is aligned but not clean, keep the best
+static int _xsdr_txtsp_refine(xsdr_dev_t *d, unsigned period, unsigned chmsk, float score[2])
+{
+    lldev_t dev = d->base.lmsstate.dev;
+    lms7002m_limelight_conf_t* lml = &d->base.lml_mode;
+    int res = 0;
+
+    for (unsigned ch = 0; !res && ch < 2; ch++) {
+        if (!(chmsk & (1u << ch)) || !(score[ch] >= TXQ_SCORE_CLEAN))
+            continue;
+
+        const uint8_t start = (ch == 0) ? lml->txatspdelay : lml->txbtspdelay;
+        uint8_t best = start;
+        float best_score = score[ch];
+        float s[2];
+
+        // The delay two steps away is the farthest from this one: take it when it's clean,
+        // otherwise the best of all
+        static const uint8_t order[3] = { 2, 1, 3 };
+        for (unsigned k = 0; !res && k < 3; k++) {
+            uint8_t dly = (start + order[k]) & 3;
+            if (ch == 0)
+                lml->txatspdelay = dly;
+            else
+                lml->txbtspdelay = dly;
+
+            res = res ? res : lms7002m_limelight_upd_delay(&d->base.lmsstate, *lml);
+            res = res ? res : _xsdr_txtsp_realign(d);
+            res = res ? res : xsdr_check_tx_quality(d, period, s);
+            if (!res && s[ch] < best_score) {
+                best_score = s[ch];
+                best = dly;
+            }
+            if (!res && k == 0 && s[ch] < TXQ_SCORE_CLEAN && s[ch ^ 1] < TXQ_SCORE_GOOD) {
+                score[0] = s[0];
+                score[1] = s[1];
+                break;
+            }
+        }
+
+        if (best != ((ch == 0) ? lml->txatspdelay : lml->txbtspdelay)) {
+            if (ch == 0)
+                lml->txatspdelay = best;
+            else
+                lml->txbtspdelay = best;
+            res = res ? res : lms7002m_limelight_upd_delay(&d->base.lmsstate, *lml);
+            res = res ? res : _xsdr_txtsp_realign(d);
+            res = res ? res : xsdr_check_tx_quality(d, period, score);
+        }
+
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TXTSP clock delay of channel %c: %d -> %d, score %.3f\n",
+                    ch == 0 ? 'A' : 'B', start, best, score[ch]);
+    }
+    return res;
+}
+
 int xsdr_check_rxtx_quality(xsdr_dev_t *d, int fix)
 {
-    // Set IQ gen, to check TSPCLK alignment
-    float score = 1e6;
-    unsigned period = 64;
+    lldev_t dev = d->base.lmsstate.dev;
+    lms7002m_limelight_conf_t* lml = &d->base.lml_mode;
+    float score[2] = { 1e6, 1e6 };
+    const unsigned period = TXQ_PERIOD;
+    unsigned chmsk = (d->base.tx_run[0] ? 1 : 0) | (d->base.tx_run[1] ? 2 : 0);
+    bool bad_a = true, bad_b = true;
     int res = 0;
     unsigned i;
 
-    res = res ? res : xsdr_phy_load_sincos_64(d, 2000);
+    if (chmsk == 0) {
+        // Nothing we can fix without TX, report only
+        chmsk = 3;
+        fix = 0;
+    }
+
+    // BIST drives its own pattern through TXTSP and RXTSP, and RX one takes longer
+    res = res ? res : xsdr_tsp_bist_wait(d);
+
+    // Play a tone through the baseband loopback
+    for (unsigned ch = 0; ch < 2; ch++) {
+        res = res ? res : lms7002m_mac_set(&d->base.lmsstate, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res = res ? res : lms7002m_tbb_bandwidth(&d->base, TXQ_BB_BW, true);
+        res = res ? res : lms7002m_rbb_bandwidth(&d->base, TXQ_BB_BW, true);
+    }
+    res = res ? res : _xsdr_phy_load_sincos(d, 2000, period);
     res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, true, false);
     res = res ? res : xsdr_bb_loopback(d);
 
-    for (i = 0; i < 8; i++) {
-        res = res ? res : xsdr_check_tx_quality(d, 3, period, &score);
-        if (score < 0.025 || !fix || res)
+    for (i = 0; ; i++) {
+        res = res ? res : xsdr_check_tx_quality(d, period, score);
+        // NaN (no signal at all) is bad too
+        bad_a = (chmsk & 1) && !(score[0] < TXQ_SCORE_GOOD);
+        bad_b = (chmsk & 2) && !(score[1] < TXQ_SCORE_GOOD);
+        if (res || !(bad_a || bad_b) || !fix || i == TXQ_TRIES_MAX)
             break;
 
-        res = res ? res : lms7002m_limelight_toggle_tsp_clk(&d->base.lmsstate, d->base.lml_mode, 0);
-        res = res ? res : usleep(1);
-        res = res ? res : lms7002m_limelight_toggle_tsp_clk(&d->base.lmsstate, d->base.lml_mode, 1);
-        res = res ? res : usleep(100);
-
-        if (i > 1) {
-            d->base.lml_mode.txtspdelay++;
-            res = res ? res : lms7002m_limelight_upd_delay(&d->base.lmsstate, d->base.lml_mode);
+        // With a right TSP clock setting almost every realign succeeds, with a wrong one
+        // almost none: after several misses move the failing channel to the next setting
+        if (i >= TXQ_TRIES_CFG && ((i - TXQ_TRIES_CFG) % TXQ_TRIES_ALT) == 0) {
+            if (bad_a) {
+                lml->txatspdelay = (lml->txatspdelay + 1) & 3;
+                if (lml->txatspdelay == 0)
+                    lml->ntxatsp = !lml->ntxatsp;
+            }
+            if (bad_b) {
+                lml->txbtspdelay = (lml->txbtspdelay + 1) & 3;
+                if (lml->txbtspdelay == 0)
+                    lml->ntxbtsp = !lml->ntxbtsp;
+            }
+            res = res ? res : lms7002m_limelight_upd_delay(&d->base.lmsstate, *lml);
         }
+
+        res = res ? res : _xsdr_txtsp_realign(d);
     }
 
-    if (i > 0) {
-        USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", USDR_LOG_WARNING, "Toggled count: %d\n", i);
+    if (!res && fix && !(bad_a || bad_b) && (score[0] >= TXQ_SCORE_CLEAN || score[1] >= TXQ_SCORE_CLEAN)) {
+        res = res ? res : _xsdr_txtsp_refine(d, period, chmsk, score);
+        // The realigns on the way may have left a channel misaligned
+        for (unsigned k = 0; !res && k < TXQ_TRIES_CFG; k++) {
+            bad_a = (chmsk & 1) && !(score[0] < TXQ_SCORE_GOOD);
+            bad_b = (chmsk & 2) && !(score[1] < TXQ_SCORE_GOOD);
+            if (!(bad_a || bad_b))
+                break;
+            res = res ? res : _xsdr_txtsp_realign(d);
+            res = res ? res : xsdr_check_tx_quality(d, period, score);
+        }
+        bad_a = (chmsk & 1) && !(score[0] < TXQ_SCORE_GOOD);
+        bad_b = (chmsk & 2) && !(score[1] < TXQ_SCORE_GOOD);
+    }
+
+    if (!res && fix && (bad_a || bad_b)) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_ERROR, "TXTSP alignment failed after %d resets: score A %.3f B %.3f, TX signal is distorted!\n",
+                    i, score[0], score[1]);
+    } else if (!res && i > 0) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TXTSP aligned after %d resets, TSP clock A: %s delay %d, B: %s delay %d\n",
+                    i, lml->ntxatsp ? "inv" : "norm", lml->txatspdelay, lml->ntxbtsp ? "inv" : "norm", lml->txbtspdelay);
     }
 
     res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, false, false);
@@ -1403,7 +1574,8 @@ int xsdr_set_samplerate_ex(xsdr_dev_t *d,
     } while (!res && (!bist_done_rx || !bist_done_tx));
     // Wait for DC autocal
 
-    if (d->base.tx_run[0] || !d->base.rx_run[0]) {
+    if (d->base.tx_run[0] || d->base.tx_run[1]) {
+        // LML was recalibrated with TX running and TXTSP was reset on the way
         res = res ? res : usleep(50000);
         res = res ? res : xsdr_check_rxtx_quality(d, 1);
     }
