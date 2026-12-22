@@ -747,6 +747,20 @@ int xsdr_bb_loopback(xsdr_dev_t *d)
 
 static int _xsdr_txtsp_realign(xsdr_dev_t *d);
 
+// LML phase search, in MMCM phase steps (1/8 of VCO period, 82..99 ps). The clean window of RX
+// is the LML slot less about 2.5 ns: 250 steps at 10 MSPS on LML, 12 at 72 MSPS; the one of TX
+// is about 30 steps at best. Both phases are put in the middle of their window, the search
+// stops when the window is known to be wider than the cap. Measured on xSDR: TX aligned at
+// every offset of 0..28 steps from the first clean phase (LML 20, 40, 60 MSPS), not past it
+enum {
+    LML_RX_WIN_CAP = 32,
+    LML_TX_WIN_CAP = 28,
+    LML_TX_LOOK_STEP = 2,
+    // Sum of squared lane errors of the TX LFSR check that still passes for a link
+    // (above it the calibration is reported as failed, see the end of _xsdr_calibrate_lml)
+    LML_TX_BADNESS_TOL = 100,
+};
+
 static int _xsdr_calibrate_lml(xsdr_dev_t *d)
 {
     lldev_t dev = d->base.lmsstate.dev;
@@ -821,6 +835,9 @@ recalibrate_rx:
                 int phase_min;
                 int phase_max;
                 int phase_last = -1;
+                // Clean run the scan started in: the tail of a window whose middle is before the first phase
+                int lead_min = 0;
+                int lead_max = -1;
 
                 phase_min = 4*63 + 1;
                 phase_max = 0;
@@ -860,11 +877,20 @@ recalibrate_rx:
                         if (ph > phase_max)
                             phase_max = ph;
 
-                        // Got more than 7 phases, we're safe; skip searching
-                        unsigned sphase = (rxrty == 0) ? 8 : (rxrty == 1) ? 4 : (rxrty == 2) ? 1 : 0;
+                        // The window is wide enough to stand in its middle with a margin; skip searching
+                        unsigned sphase = (rxrty == 0) ? LML_RX_WIN_CAP : (rxrty == 1) ? 8 : (rxrty == 2) ? 4 : (rxrty == 3) ? 1 : 0;
                         if (phase_max - phase_min >= sphase)
                             break;
                     } else if (phase_max >= phase_min) {
+                        if (phase_min == 1 && lead_max < 0 && ph < 4*63 - LML_RX_WIN_CAP) {
+                            // Only the tail of a window so far: taking it puts RX on the edge of the
+                            // error band. Keep it as a fallback and look for the next whole window
+                            lead_min = phase_min;
+                            lead_max = phase_max;
+                            phase_min = 4*63 + 1;
+                            phase_max = 0;
+                            continue;
+                        }
                         break;
                     }
 
@@ -874,8 +900,15 @@ recalibrate_rx:
                     }
                 }
 
-                if (phase_max >= phase_min) {
-                    phase_m = (phase_max + phase_min) / 2;
+                if (lead_max >= lead_min && (phase_max < phase_min || (lead_max - lead_min) > (phase_max - phase_min))) {
+                    // No whole window, or one shorter than the tail (not to be trusted then): stay as far
+                    // from the end of the tail as it gets. A whole window of at least the tail's length
+                    // is the same window one bit period later, and its middle is known
+                    phase_m = lead_min;
+                } else if (phase_max >= phase_min) {
+                    // Rounded up: the lower edge has a low rate error tail this short scan doesn't see
+                    // (about 1 step at 80 MSPS), the upper edge is abrupt
+                    phase_m = (phase_max + phase_min + 1) / 2;
                 }
 
                 if (phase_last == phase_m && last_noerrs) {
@@ -930,6 +963,10 @@ recalibrate_rx:
 
             bool mmcx_rx_path = false;
             bool check_rx = false;
+            uint64_t tx_tol = 0;        // Badness a TX phase is accepted with, once no clean one was found
+            bool tx_centered = false;   // The middle of the first clean run was looked for
+            bool tx_at_mid = false;     // ... and is being tried now
+            unsigned tx_first = 0;
             uint64_t badness_m = UINT64_MAX;
             unsigned failed_rxcnt = 0;
             phase_m = 0;
@@ -984,11 +1021,58 @@ recalibrate_rx:
 
                     USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d  [%6d/%6d/%6d/%6d - %6d] BD=%.3e CNT=%d\n", ph - 1,
                              errs[0], errs[1], errs[2], errs[3], iqserrs, (double)badness, w);
-                    if (res || (d->dpump ? noerrors_v2(errs, &badness) : noerrors_v4(errs, &badness) /* && (iqserrs == 0)*/) || (rty > 1 && badness < 20)) {
+                    if (res || (d->dpump ? noerrors_v2(errs, &badness) : noerrors_v4(errs, &badness) /* && (iqserrs == 0)*/) || (rty > 1 && badness < 20) ||
+                        (tx_tol && badness <= tx_tol)) {
                         phase_m = ph;
 
                         if (good_start < 0) {
                             good_start = ph - 1;
+                        }
+
+                        bool abiq_gaveup = false;
+
+                        // ph is the first clean phase, the left edge of the window. Follow the clean run
+                        // it starts and try the middle of it; every phase is set up afresh, the same
+                        // way as this one. Only this run is used: clean runs further on are patchy and
+                        // TX may come up with I/Q skew there
+                        if (!res && !tx_centered) {
+                            unsigned run_e = ph;
+                            unsigned lerrs[4];
+                            unsigned liqs;
+                            uint64_t lbad;
+
+                            tx_centered = true;
+                            tx_first = ph;
+                            for (unsigned q = ph + LML_TX_LOOK_STEP; !res && q < 4*63 + 1 && q - ph <= LML_TX_WIN_CAP; q += LML_TX_LOOK_STEP) {
+                                res = res ? res : xsdr_configure_lml_mmcm_tx(d, mmcx_rx_path, d->lmlcal_rx_phase, q, 0);
+                                res = res ? res : _xsdr_calibrate_txlfsr_check(d, check_txto, lerrs, &liqs, &lbad, NULL);
+                                if (res || !(d->dpump ? noerrors_v2(lerrs, &lbad) : noerrors_v4(lerrs, &lbad)))
+                                    break;
+
+                                run_e = q;
+                            }
+                            if (res)
+                                return res;
+
+                            unsigned mid = (ph + run_e) / 2;
+                            if (mid != ph) {
+                                res = res ? res : xsdr_configure_lml_mmcm_tx(d, mmcx_rx_path, d->lmlcal_rx_phase, mid, 0);
+                                res = res ? res : _xsdr_calibrate_txlfsr_check(d, check_txto, errs, &iqserrs, &badness, &w);
+                                if (res)
+                                    return res;
+
+                                tx_at_mid = d->dpump ? noerrors_v2(errs, &badness) : noerrors_v4(errs, &badness);
+                                USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d  [%6d/%6d/%6d/%6d - %6d] BD=%.3e CNT=%d window %d..%d\n", mid - 1,
+                                            errs[0], errs[1], errs[2], errs[3], iqserrs, (double)badness, w, ph - 1, run_e - 1);
+                            }
+                            if (!tx_at_mid) {
+                                // Nothing to move to: set the first phase up again
+                                ph = tx_first - 1;
+                                continue;
+                            }
+
+                            ph = mid;
+                            phase_m = ph;
                         }
 
                         for (int g = 0; g < 24; g++) {
@@ -1016,6 +1100,7 @@ recalibrate_rx:
                                 // reclocking, but leave it as is for now
                                 if (g == 20) {
                                     iqserrs = 0;
+                                    abiq_gaveup = true;
                                     break;
                                 }
 
@@ -1031,7 +1116,7 @@ recalibrate_rx:
                                 USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d ABIQ=%d [%6d/%6d/%6d/%6d] \n", ph - 1, iqserrs,
                                             errs[0], errs[1], errs[2], errs[3]);
 
-                                if (d->dpump ? !noerrors_v2(errs, &badness) : !noerrors_v4(errs, &badness)) {
+                                if ((d->dpump ? !noerrors_v2(errs, &badness) : !noerrors_v4(errs, &badness)) && badness > tx_tol) {
                                     iqserrs = 500;
                                 } else {
                                     break;
@@ -1046,6 +1131,20 @@ recalibrate_rx:
                         if ((rty == 0 && iqserrs != 0) || iqserrs > 40) {
                             USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d ABIQ=%d\n", ph - 1, iqserrs);
                             res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, true, true);
+                            if (tx_at_mid) {
+                                // The middle of the run doesn't pass the slot check: back to the first phase
+                                tx_at_mid = false;
+                                ph = tx_first - 1;
+                            }
+                            continue;
+                        }
+
+                        if (tx_at_mid && (abiq_gaveup || badness != 0)) {
+                            // The middle of the run doesn't pass the slot check: back to the first phase
+                            USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX=%2d failed slot check, back to %d\n", ph - 1, tx_first - 1);
+                            tx_at_mid = false;
+                            res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, true, true);
+                            ph = tx_first - 1;
                             continue;
                         }
 
@@ -1060,6 +1159,18 @@ recalibrate_rx:
                         ph_ty_m = rty;
                     }
                 }
+                if (!res && rty == 0 && tx_tol == 0 && badness_m <= LML_TX_BADNESS_TOL) {
+                    // No phase is clean but the best has only a handful of errors: one lane errs
+                    // at a low rate at every phase in this session. Toggling clocks and checking
+                    // RX again at each phase doesn't cure that and takes up to 44 s (the toggle may
+                    // also move the RX window off the calibrated phase). Go again and take the
+                    // first phase that is this good
+                    USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "PHASE_TX: no clean phase, best badness %" PRId64 " at %d, going tolerant\n",
+                                badness_m, phase_m - 1);
+                    tx_tol = LML_TX_BADNESS_TOL;
+                    continue;
+                }
+
                 // Try to toggle clock inversion
                 res = res ? res : lms7002m_limelight_toggle_ntx(&d->base.lmsstate, &d->base.lml_mode);
                 check_rx = true;
