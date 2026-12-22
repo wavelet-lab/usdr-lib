@@ -981,6 +981,29 @@ static int _lms7002m_chan_reg_upd(lms7002m_state_t* m, uint16_t addr, uint16_t m
     return res ? res : res2;
 }
 
+// Writes a register that every channel has its own copy of in the selected channel(s): wr[0] to channel A,
+// wr[1] to channel B, as SPI write words
+static int _lms7002m_chan_reg_wr(lms7002m_state_t* m, uint32_t wr_a, uint32_t wr_b)
+{
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    const uint32_t wr[2] = { wr_a, wr_b };
+    uint32_t regs[2 * 2 + 1], j = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+
+        uint16_t mac = m->reg_mac;
+        SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
+        regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
+        regs[j++] = wr[i];
+    }
+    regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
+
+    return lms7002m_spi_post(m, regs, j);
+}
+
 // The registers below aren't read back: the write word of channel i is made from the state, the same in every
 // function that writes the register
 
@@ -996,6 +1019,12 @@ static uint32_t _lms7002m_rfe_pd_reg(const lms7002m_state_t* m, unsigned i)
                                     1,
                                     !m->rfe[i].en,
                                     m->rfe[i].en);
+}
+
+// RFE_0x010F: bias currents of the loopback amplifier and the TIA
+static uint32_t _lms7002m_rfe_ict_reg(const lms7002m_state_t* m, unsigned i)
+{
+    return MAKE_LMS7002M_RFE_0x010F(m->rfe[i].lbiso ? 12 : m->rfe[i].lb ? 3 : 0, m->tia_ict[i], 2);
 }
 
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
@@ -1522,7 +1551,7 @@ int lms7002m_rfe_path(lms7002m_state_t* m, lms7002m_rfe_path_t p, lms7002m_rfe_m
                                              !m->rfe[i].en || m->rfe[i].lbiso || (!m->rfe[i].lb && (m->rfe[i].path == RFE_LNAL ? 0 : 1)),
                                              !m->rfe[i].en || m->rfe[i].lbiso || (!m->rfe[i].lb && (m->rfe[i].path == RFE_LNAW ? 0 : 1)),
                                              (i == 0) && m->rfe[i + 1].en);
-        regs[j++] = MAKE_LMS7002M_RFE_0x010F(m->rfe[i].lbiso ? 12 : m->rfe[i].lb ? 3 : 0, m->tia_ict[i], 2);
+        regs[j++] = _lms7002m_rfe_ict_reg(m, i);
     };
     regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
 
@@ -1679,7 +1708,7 @@ int lms7002m_rfe_tia_bias(lms7002m_state_t* m, unsigned ict_main)
         if (_lms7002m_check_chan(m, i))
             m->tia_ict[i] = (uint8_t)ict_main;
     }
-    return _lms7002m_chan_reg_upd(m, RFE_0x010F, RFE_0X010F_ICT_TIAMAIN_RFE_MSK, (uint16_t)(ict_main << RFE_0X010F_ICT_TIAMAIN_RFE_OFF));
+    return _lms7002m_chan_reg_wr(m, _lms7002m_rfe_ict_reg(m, 0), _lms7002m_rfe_ict_reg(m, 1));
 }
 
 int lms7002m_rfe_tia_comp_get(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp *comp)
