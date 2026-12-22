@@ -134,6 +134,7 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     memset(out->rbb, 0, sizeof(out->rbb));
     //memset(out->tbb, 0, sizeof(out->tbb));
     memset(out->trf, 0, sizeof(out->trf));
+    out->tx_analog_off[0] = out->tx_analog_off[1] = false;
 
     out->reg_en_dir[0] = out->reg_en_dir[1] = 0;
     out->reg_rxtsp_dscpcfg[0] = out->reg_rxtsp_dscpcfg[1] = 0;
@@ -1027,6 +1028,22 @@ static uint32_t _lms7002m_rfe_ict_reg(const lms7002m_state_t* m, unsigned i)
     return MAKE_LMS7002M_RFE_0x010F(m->rfe[i].lbiso ? 12 : m->rfe[i].lb ? 3 : 0, m->tia_ict[i], 2);
 }
 
+// TRF_0x0100: power downs and enable of the TRF blocks. Channel A stays on for channel B, which takes its LO
+// through it
+static uint32_t _lms7002m_trf_en_reg(const lms7002m_state_t* m, unsigned i)
+{
+    const unsigned next = (i == 0 && m->trf[1].en) ? 1 : 0;
+    return MAKE_LMS7002M_TRF_0x0100(
+        0,
+        next,
+        2, //3, //EN_AMPHF_PDET_TRF,
+        1,
+        1,
+        0,
+        0,
+        (next || m->trf[i].en) && !m->tx_analog_off[i]);
+}
+
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
 {
     // The sense of the TX comparators depends on the TBB filter in use. With the wrong
@@ -1802,15 +1819,7 @@ int lms7002m_trf_path(lms7002m_state_t* m,lms7002m_trf_path_t path, lms7002m_trf
         SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
         regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
         regs[j++] = MAKE_LMS7002M_REG_WR(SXX_0x0124, m->reg_en_dir[i]);
-        regs[j++] = MAKE_LMS7002M_TRF_0x0100(
-            0,
-            i == 0 ? m->trf[1].en : 0,
-            2, //3, //EN_AMPHF_PDET_TRF,
-            1,
-            1,
-            0,
-            0,
-            (i == 0 ? m->trf[1].en : 0) | m->trf[i].en);
+        regs[j++] = _lms7002m_trf_en_reg(m, i);
         regs[j++] = MAKE_LMS7002M_TRF_0x0101(
             3,     //F_TXPAD_TRF,
             m->trf[i].lb ? m->trf[i].lbloss : LB_LOSS_24,  //L_LOOPB_TXPAD_TRF,
@@ -1945,17 +1954,29 @@ int lms7002m_trf_pad_raw(lms7002m_state_t* m, unsigned lb_loss, unsigned loss_li
 
 int lms7002m_trf_lobuf_restart(lms7002m_state_t* m)
 {
+    // TRF_0x0100 of the channels as it is now: with the buffer on
+    const uint32_t trf[2] = { _lms7002m_trf_en_reg(m, 0), _lms7002m_trf_en_reg(m, 1) };
     int res = 0;
-    res = res ? res : _lms7002m_chan_reg_upd(m, TRF_0x0100, TRF_0X0100_PD_TLOBUF_TRF_MSK, TRF_0X0100_PD_TLOBUF_TRF_MSK);
-    res = res ? res : _lms7002m_chan_reg_upd(m, TRF_0x0100, TRF_0X0100_PD_TLOBUF_TRF_MSK, 0);
+    res = res ? res : _lms7002m_chan_reg_wr(m, trf[0] | TRF_0X0100_PD_TLOBUF_TRF_MSK, trf[1] | TRF_0X0100_PD_TLOBUF_TRF_MSK);
+    res = res ? res : _lms7002m_chan_reg_wr(m, trf[0], trf[1]);
     return res;
 }
 
 int lms7002m_tx_analog_en(lms7002m_state_t* m, bool en)
 {
     int res = 0;
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    for (unsigned i = 0; i < 2; i++) {
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+
+        m->tx_analog_off[i] = !en;
+    }
+    // The TBB register isn't kept in the state
     res = res ? res : _lms7002m_chan_reg_upd(m, TBB_0x0105, TBB_0X0105_EN_G_TBB_MSK, en ? TBB_0X0105_EN_G_TBB_MSK : 0);
-    res = res ? res : _lms7002m_chan_reg_upd(m, TRF_0x0100, TRF_0X0100_EN_G_TRF_MSK, en ? TRF_0X0100_EN_G_TRF_MSK : 0);
+    res = res ? res : _lms7002m_chan_reg_wr(m, _lms7002m_trf_en_reg(m, 0), _lms7002m_trf_en_reg(m, 1));
     return res;
 }
 

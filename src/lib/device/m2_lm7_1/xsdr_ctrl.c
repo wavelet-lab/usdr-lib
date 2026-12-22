@@ -3417,6 +3417,8 @@ static int _xsdr_rxal_restore(xsdr_dev_t *d, struct rxal_ctx *c)
     int res = 0;
 
     res = res ? res : lms7002m_mac_set(m, LMS7_CH_AB);
+    // A TX that the test turned off (and a failure left off) stays off until it is turned on
+    res = res ? res : lms7002m_tx_analog_en(m, true);
     res = res ? res : lms7002m_xxtsp_gen(m, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
     res = res ? res : lms7002m_xxtsp_bypass(m, LMS_TXTSP, false);
     res = res ? res : lms7002m_xxtsp_bypass(m, LMS_RXTSP, false);
@@ -4643,10 +4645,7 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
         res = res ? res : _xsdr_rxlpf_channel(d, &c, tia_use[ch], false, check_only, &r[ch], NULL);
     }
 
-    // Back to the mode the channels were in
-    res2 = lms7002m_mac_set(lms, LMS7_CH_AB);
-    res2 = res2 ? res2 : lms7002m_tx_analog_en(lms, true);
-    res = res ? res : res2;
+    // Back to the mode the channels were in, the TX that was off for the other channel on again
     res2 = _xsdr_rxal_restore(d, &c.al);
     res = res ? res : res2;
     for (unsigned ch = 0; ch < 2; ch++) {
