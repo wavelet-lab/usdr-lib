@@ -40,6 +40,11 @@ struct lms7002m_trf_cfg {
     uint16_t lbloss : 3;
 };
 
+struct lms7002m_tbb_cfg {
+    uint8_t path : 2; // lms7002m_tbb_path_t
+    uint8_t mode : 3; // lms7002m_tbb_mode_t
+};
+
 struct lms7002m_rbb_cfg {
     uint8_t lb : 1;      // Activate LB from TX
     uint8_t lpf_byp : 1; //Bypass LPF
@@ -58,7 +63,8 @@ struct lms7002m_state {
     struct lms7002m_rfe_cfg rfe[2];
     struct lms7002m_rbb_cfg rbb[2];
     struct lms7002m_trf_cfg trf[2];
-    bool tx_analog_off[2];                   // lms7002m_tx_analog_en(false): EN_G_TRF of the channel held off
+    struct lms7002m_tbb_cfg tbb[2];
+    bool tx_analog_off[2];                   // lms7002m_tx_analog_en(false): EN_G_TBB and EN_G_TRF of the channel held off
     struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
     uint8_t tia_ict[2];                      // ICT_TIAMAIN_RFE by channel
 
@@ -394,9 +400,9 @@ int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);
 
 // Turns the TBB and the TRF of the selected channel(s) off or on by their EN_G alone. Paths, filters, gains and the
-// LO feed from channel A to channel B (EN_NEXTTX_TRF) stay as they are, and so does the state kept for them. The
-// TRF stays off until this is called with true, through lms7002m_trf_path() as well, and a TRF that is disabled
-// there stays off. The TBB is on again with the next lms7002m_tbb_path() too
+// LO feed from channel A to channel B (EN_NEXTTX_TRF) stay as they are, and so does the state kept for them. Off
+// holds until this is called with true, through lms7002m_trf_path() and lms7002m_tbb_path() as well: they change
+// what the channel comes back with. On is what they set: a block that is disabled there stays off
 int lms7002m_tx_analog_en(lms7002m_state_t* m, bool en);
 
 // Calibration functions

@@ -132,9 +132,12 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
 
     memset(out->rfe, 0, sizeof(out->rfe));
     memset(out->rbb, 0, sizeof(out->rbb));
-    //memset(out->tbb, 0, sizeof(out->tbb));
+    memset(out->tbb, 0, sizeof(out->tbb));
     memset(out->trf, 0, sizeof(out->trf));
     out->tx_analog_off[0] = out->tx_analog_off[1] = false;
+    // The TBB the chip has after reset: on, the high band filter powered
+    out->tbb[0].path = out->tbb[1].path = TBB_HBF;
+    out->tbb[0].mode = out->tbb[1].mode = TBB_MODE_NORMAL;
 
     out->reg_en_dir[0] = out->reg_en_dir[1] = 0;
     out->reg_rxtsp_dscpcfg[0] = out->reg_rxtsp_dscpcfg[1] = 0;
@@ -957,31 +960,6 @@ int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb)
     return res ? res : res2;
 }
 
-// Updates the bits under mask of a register that every channel has its own copy of, in the selected channel(s),
-// one after the other
-static int _lms7002m_chan_reg_upd(lms7002m_state_t* m, uint16_t addr, uint16_t mask, uint16_t val)
-{
-    const unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
-    int res = 0;
-    if (mac == LMS7_CH_NONE)
-        return -EINVAL;
-
-    for (unsigned i = 0; i < 2; i++) {
-        uint16_t v = 0;
-        if (!(mac & (i + 1)))
-            continue;
-
-        res = res ? res : lms7002m_mac_set(m, i + 1);
-        res = res ? res : lms7002m_spi_rd(m, addr, &v);
-
-        uint32_t reg = MAKE_LMS7002M_REG_WR(addr, (v & ~mask) | (val & mask));
-        res = res ? res : lms7002m_spi_post(m, &reg, 1);
-    }
-
-    int res2 = lms7002m_mac_set(m, mac);
-    return res ? res : res2;
-}
-
 // Writes a register that every channel has its own copy of in the selected channel(s): wr[0] to channel A,
 // wr[1] to channel B, as SPI write words
 static int _lms7002m_chan_reg_wr(lms7002m_state_t* m, uint32_t wr_a, uint32_t wr_b)
@@ -1044,27 +1022,33 @@ static uint32_t _lms7002m_trf_en_reg(const lms7002m_state_t* m, unsigned i)
         (next || m->trf[i].en) && !m->tx_analog_off[i]);
 }
 
+// TBB_0x0105: loopback, power downs and enable of the TBB blocks
+static uint32_t _lms7002m_tbb_en_reg(const lms7002m_state_t* m, unsigned i)
+{
+    const unsigned mode = m->tbb[i].mode;
+    const unsigned path = m->tbb[i].path;
+    return MAKE_LMS7002M_TBB_0x0105(
+        0, //STATPULSE_TBB,
+        mode == TBB_MODE_LOOPBACK_SWAPIQ ? 1 : 0,
+        mode == TBB_MODE_NORMAL ? TBB_0X0105_LOOPB_NORMAL : mode == TBB_MODE_LOOPBACK_DAC ? TBB_0X0105_LOOPB_LB_DAC : TBB_0X0105_LOOPB_LB_TBB_OUT,
+        (path == TBB_HBF) ? 0 : 1u, //PD_LPFH_TBB,
+        0, //PD_LPFIAMP_TBB,
+        (path == TBB_LAD) ? 0 : 1u, //PD_LPFLAD_TBB,
+        (path == TBB_LAD) ? 0 : 1u, //PD_LPFS5_TBB,
+        mode != TBB_MODE_DISABLE && !m->tx_analog_off[i]);
+}
+
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
 {
     // The sense of the TX comparators depends on the TBB filter in use. With the wrong
     // DCCAL_CMPCFG the search goes the wrong way and the DC DACs end up at the rails (LO as
     // strong as the signal). Measured on xSDR: the ladder path (up to 20 MHz) needs 1,
     // the high band path needs 0
-    const unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
     unsigned cmpcfg_tx[2] = { 1, 1 };
-    int res = 0;
     for (unsigned ch = 0; ch < 2; ch++) {
-        uint16_t tbb = 0;
-        if (!(ch == 0 ? txaen : txben))
-            continue;
-
-        res = res ? res : lms7002m_mac_set(m, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
-        res = res ? res : lms7002m_spi_rd(m, TBB_0x0105, &tbb);
-        cmpcfg_tx[ch] = GET_LMS7002M_TBB_0X0105_PD_LPFH_TBB(tbb) ? 1 : 0;
+        if (ch == 0 ? txaen : txben)
+            cmpcfg_tx[ch] = (m->tbb[ch].path == TBB_HBF) ? 0 : 1;
     }
-    res = res ? res : lms7002m_mac_set(m, mac);
-    if (res)
-        return res;
 
     uint32_t regs[] = {
         MAKE_LMS7002M_DC_PD((rxaen || rxben || txaen || txben) ? 1u : 0, // DCMODE,
@@ -1974,8 +1958,7 @@ int lms7002m_tx_analog_en(lms7002m_state_t* m, bool en)
 
         m->tx_analog_off[i] = !en;
     }
-    // The TBB register isn't kept in the state
-    res = res ? res : _lms7002m_chan_reg_upd(m, TBB_0x0105, TBB_0X0105_EN_G_TBB_MSK, en ? TBB_0X0105_EN_G_TBB_MSK : 0);
+    res = res ? res : _lms7002m_chan_reg_wr(m, _lms7002m_tbb_en_reg(m, 0), _lms7002m_tbb_en_reg(m, 1));
     res = res ? res : _lms7002m_chan_reg_wr(m, _lms7002m_trf_en_reg(m, 0), _lms7002m_trf_en_reg(m, 1));
     return res;
 }
@@ -2100,16 +2083,20 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
     if (mode == TBB_MODE_LOOPBACK_DAC)
         path = TBB_BYP;
 
+    for (unsigned i = 0; i < 2; i++) {
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+
+        m->tbb[i].path = path;
+        m->tbb[i].mode = mode;
+    }
+
+    // TBB_0x0105 by channel: one of them may be held off by lms7002m_tx_analog_en()
+    int res = _lms7002m_chan_reg_wr(m, _lms7002m_tbb_en_reg(m, 0), _lms7002m_tbb_en_reg(m, 1));
+    if (res)
+        return res;
+
     uint32_t tbb_regs[] = {
-        MAKE_LMS7002M_TBB_0x0105(
-            0, //STATPULSE_TBB,
-            mode == TBB_MODE_LOOPBACK_SWAPIQ ? 1 : 0,
-            mode == TBB_MODE_NORMAL ? TBB_0X0105_LOOPB_NORMAL : mode == TBB_MODE_LOOPBACK_DAC ? TBB_0X0105_LOOPB_LB_DAC : TBB_0X0105_LOOPB_LB_TBB_OUT,
-            (path == TBB_HBF) ? 0 : 1u, //PD_LPFH_TBB,
-            0, //PD_LPFIAMP_TBB,
-            (path == TBB_LAD) ? 0 : 1u, //PD_LPFLAD_TBB,
-            (path == TBB_LAD) ? 0 : 1u, //PD_LPFS5_TBB,
-            en),
         MAKE_LMS7002M_TBB_0x010A(TBB_0X010A_TSTIN_TBB_DISABLED, 0, 0, 0),
         MAKE_LMS7002M_TBB_LPFS5(1),
     };
