@@ -3244,6 +3244,7 @@ struct rxal_ctx {
     unsigned pga;        // PGA gain in dB, the same in both RX
     double leak_db;      // B to A level with TX A alone, dB
     bool two_states;     // both states of the TX B generator were seen in the last measurement
+    bool dc_stale;       // lms7002_dev.rx_dc_stale before the test
 };
 
 struct rxal_tone {
@@ -3404,6 +3405,7 @@ static int _xsdr_rxal_save(xsdr_dev_t *d, struct rxal_ctx *c)
         sv->pga = m->rbb[ch].pga;
         sv->tbb_gain = m->reg_tbb_gc_corr[ch];
     }
+    c->dc_stale = d->base.rx_dc_stale;
     return res;
 }
 
@@ -3440,6 +3442,8 @@ static int _xsdr_rxal_restore(xsdr_dev_t *d, struct rxal_ctx *c)
     res = res ? res : lms7002m_update_bandwidth(&d->base, true, d->s_tx_int ? d->s_txrate / d->s_tx_int : 0, true);
     res = res ? res : lms7002m_update_bandwidth(&d->base, false, d->s_rx_dec ? d->s_rxrate / d->s_rx_dec : 0, true);
     res = res ? res : lms7002m_mac_set(m, LMS7_CH_AB);
+    // The TIA bias is back where the RX DC calibration found it
+    d->base.rx_dc_stale = c->dc_stale;
     return res;
 }
 
@@ -3495,6 +3499,7 @@ static int _xsdr_rxal_loopback(xsdr_dev_t *d, struct rxal_ctx *c)
     // time target above was found with that one (the filter setting comes back with the bandwidth at the end)
     const struct lms7002m_tia_comp tia_reset = LMS7002M_TIA_COMP_RESET;
     res = res ? res : lms7002m_rfe_tia_comp(m, RXAL_TIA_GAIN, tia_reset);
+    res = res ? res : lms7002m_rfe_tia_bias(m, LMS7002M_ICT_TIAMAIN_RESET);
     res = res ? res : lms7002m_rfe_gain(m, RFE_GAIN_TIA, RXAL_TIA_GAIN, NULL);
     res = res ? res : lms7002m_rbb_path(m, RBB_BYP, RBB_MODE_NORMAL);
     // RXTSP: everything bypassed

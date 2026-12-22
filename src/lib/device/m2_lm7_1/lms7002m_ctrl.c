@@ -222,6 +222,7 @@ int lms7002m_rx_dc_calibrate(lms7002_dev_t *d)
     if ((!d->rx_run[0] && !d->rx_run[1]) || d->rx_lo == 0)
         return 0;
 
+    d->rx_dc_stale = false;
     for (unsigned ch = 0; ch < 2; ch++) {
         res = res ? res : lms7002m_mac_set(m, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
         res = res ? res : lms7002m_rfe_gain_get(m, RFE_GAIN_LNA, &lna[ch]);
@@ -747,6 +748,8 @@ finish:
         const unsigned mac = lms7002m_mac_get(&d->lmsstate);
         res = _lms7002m_rx_lpf_reapply(d);
         res = res ? res : lms7002m_mac_set(&d->lmsstate, mac);
+        if (!res && d->rx_dc_stale)
+            res = lms7002m_rx_dc_calibrate(d);
     }
     return res;
 }
@@ -805,12 +808,39 @@ int lms7002m_fe_set_lna(lms7002_dev_t *d,
 
 const int16_t lms7002_rx_lpf_tia_gains[3] = { 0, -30, -120 };
 
+// Main bias current of the TIA (ICT_TIAMAIN_RFE; 2 after reset) for a bandwidth and an RX LO.
+// At its two higher gains the TIA is what limits the chain, and the limit falls with the LO frequency. Measured on
+// xSDR without a ladder, TIA at its widest, TIA 0 dB: 3 dB down at 75 / 57 / 34 / 29 / 28 / 23 MHz at 500 / 920 / 1500 /
+// 2000 / 3000 / 3800 MHz with the bias at 2, and 82 / 80 / 47 / 47 / 48 / 40 MHz with it at 12 (8 gives nearly as much,
+// 20 no more; at 31 the gain is 1.2 .. 1.8 dB down). At -3 dB the limits are a quarter higher, at -12 dB over 80 MHz
+// either way; the LNA step doesn't move them.
+// The noise goes the other way below about 1.5 GHz: at LNA 0 dB and TIA 0 dB the SNR with the bias at 12 against 2
+// is 0.8 dB worse at 500 MHz, 1.3 dB at 920 MHz, 0.7 dB at 1200 MHz, the same at 1500 and 1750 MHz, and 0.8 / 1.1 /
+// 1.5 / 1.1 dB better at 2000 / 3000 / 3500 / 3800 MHz. Any value from 4 up costs the same below 1.5 GHz, so there are
+// two of them: 12 from 1.5 GHz up always, and below that only where the corner asked for comes within 0.6 of the
+// limit at 2, which is 95.5 MHz - 0.041 * LO there.
+// All of that is through LNAW up to 2 GHz and LNAH above, as rx_auto picks them. The input in use moves the limit at
+// the same LO: 41 / 60 / 50 MHz through LNAL / LNAW / LNAH at 920 MHz, 27 / 30 / 33 MHz at 2 GHz, 23 / 24 / 28 MHz at
+// 3 GHz (bias 2; 48 / 86 / 54, 41 / 49 / 46 and 44 / 47 / 50 MHz with 12). Part of it is the RF response of an input
+// used out of its band (up to 1 dB at 40 MHz is there at TIA -12 dB as well). Below 1.5 GHz the limit of another
+// input than LNAW is taken as 0.7 of the above
+static unsigned _rx_tia_ict(unsigned bw, unsigned lo, unsigned rfe)
+{
+    enum { ICT_RESET = LMS7002M_ICT_TIAMAIN_RESET, ICT_WIDE = 12 };
+    if (bw > 200e6 || lo >= 1500000000u)
+        return ICT_WIDE;
+
+    const double limit = (95.5e6 - 0.041 * lo) * ((rfe == RFE_LNAW) ? 1.0 : 0.7);
+    return (LMS7002_RX_LPF_CORNER(bw) > 0.6 * limit) ? ICT_WIDE : ICT_RESET;
+}
+
 void lms7002m_rx_lpf_def(unsigned bw, unsigned lo, unsigned rfe, struct lms7002_rx_lpf *f)
 {
     memset(f, 0, sizeof(*f));
     f->bw = bw;
     f->path = (bw > 200e6) ? RBB_BYP : (bw > 20e6) ? RBB_HBF : RBB_LBF;
     f->rfe = (uint8_t)rfe;
+    f->tia_ict = (uint8_t)_rx_tia_ict(bw, lo, rfe);
     lms7002m_rbb_lpf_def(bw, f->path == RBB_LBF, &f->lad);
     // The wide end of the high band ladder: RCC_CTL 0 where the TIA isn't what limits the chain. Whole chain at its
     // widest, TIA 0 dB, bias 12, RCC_CTL 0 against 7: at 920 MHz 3 dB down at 101 / 97 against 99 / 96 MHz with a peak
@@ -832,6 +862,7 @@ int lms7002m_rx_lpf_write(lms7002_dev_t *d, const struct lms7002_rx_lpf *f, bool
     int res = 0;
     res = (res) ? res : lms7002m_rbb_path(&d->lmsstate, (lms7002m_rbb_path_t)f->path, loopback ? RBB_MODE_LOOPBACK : RBB_MODE_NORMAL);
     res = (res) ? res : lms7002m_rbb_lpf_raw(&d->lmsstate, f->lad);
+    res = (res) ? res : lms7002m_rfe_tia_bias(&d->lmsstate, f->tia_ict);
     for (unsigned g = 0; g < 3; g++) {
         res = (res) ? res : lms7002m_rfe_tia_comp(&d->lmsstate, lms7002_rx_lpf_tia_gains[g], f->tia[g]);
     }
@@ -876,6 +907,10 @@ int lms7002m_rbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
                     LMS7002_RX_LPF_LO_NEAR(d->rx_lo, d->rx_lpf_cal[ch][i].lo))
                 f = d->rx_lpf_cal[ch][i];
         }
+
+        // The DC of the RX moves with the TIA bias (0.30 to 0.24 of full scale at 2 GHz, TIA 0 dB, PGA 16)
+        if (d->lmsstate.tia_ict[ch] != f.tia_ict)
+            d->rx_dc_stale = true;
 
         res = (res) ? res : lms7002m_mac_set(&d->lmsstate, ch + 1);
         res = (res) ? res : lms7002m_rx_lpf_write(d, &f, loopback);
@@ -944,6 +979,10 @@ int lms7002m_bb_set_badwidth(lms7002_dev_t *d,
                 *actualbw = bw;
         }
     }
+
+    // A bandwidth that takes another TIA bias moves the DC of the RX
+    if (!res && !dir_tx && d->rx_dc_stale)
+        res = lms7002m_rx_dc_calibrate(d);
 
     return res;
 }

@@ -28,6 +28,8 @@ struct lms7002m_tia_comp {
 };
 // What the chip has after reset, for every gain step
 #define LMS7002M_TIA_COMP_RESET { 230, 12, 4 }
+// ICT_TIAMAIN_RFE after reset
+#define LMS7002M_ICT_TIAMAIN_RESET 2
 
 struct lms7002m_trf_cfg {
     uint16_t lb : 1; // Loopback activated
@@ -57,6 +59,7 @@ struct lms7002m_state {
     struct lms7002m_rbb_cfg rbb[2];
     struct lms7002m_trf_cfg trf[2];
     struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
+    uint8_t tia_ict[2];                      // ICT_TIAMAIN_RFE by channel
 
     //Temp value for callbacks and inter proc calls
     uint16_t temp;
@@ -279,6 +282,9 @@ int lms7002m_rfe_gain_get(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int *go
 // changes. Until this is called every step has the reset values (CFB 230, CCOMP 12, RCOMP 4)
 int lms7002m_rfe_tia_comp(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp comp);
 int lms7002m_rfe_tia_comp_get(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp *comp);
+// Main bias current of the TIA of the selected channel(s), ICT_TIAMAIN_RFE 0..31 (2 after reset). More of it makes the
+// TIA wider where it is at its limit (high TIA gain, high LO); kept, and written again with the RX path
+int lms7002m_rfe_tia_bias(lms7002m_state_t* m, unsigned ict_main);
 // The values for a TIA pole at pole_hz before calibration (formulas), and the widest the TIA gets for 0
 void lms7002m_rfe_tia_comp_def(unsigned pole_hz, int tia_gainx10, struct lms7002m_tia_comp *comp);
 

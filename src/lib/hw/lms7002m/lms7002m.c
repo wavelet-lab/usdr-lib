@@ -151,6 +151,7 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
         for (unsigned g = 0; g < 4; g++) {
             out->tia_comp[i][g] = s_tia_comp_reset;
         }
+        out->tia_ict[i] = LMS7002M_ICT_TIAMAIN_RESET;
     }
 
     out->reg_tbb_gc_corr[0] = 0;
@@ -1493,7 +1494,7 @@ int lms7002m_rfe_path(lms7002m_state_t* m, lms7002m_rfe_path_t p, lms7002m_rfe_m
                                              !m->rfe[i].en || m->rfe[i].lbiso || (!m->rfe[i].lb && (m->rfe[i].path == RFE_LNAL ? 0 : 1)),
                                              !m->rfe[i].en || m->rfe[i].lbiso || (!m->rfe[i].lb && (m->rfe[i].path == RFE_LNAW ? 0 : 1)),
                                              (i == 0) && m->rfe[i + 1].en);
-        regs[j++] = MAKE_LMS7002M_RFE_0x010F(m->rfe[i].lbiso ? 12 : m->rfe[i].lb ? 3 : 0, 2, 2);
+        regs[j++] = MAKE_LMS7002M_RFE_0x010F(m->rfe[i].lbiso ? 12 : m->rfe[i].lb ? 3 : 0, m->tia_ict[i], 2);
     };
     regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
 
@@ -1636,6 +1637,18 @@ int lms7002m_rfe_tia_comp(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_
             m->tia_comp[i][idx] = comp;
     }
     return _lms7002m_rfe_update_gains(m);
+}
+
+int lms7002m_rfe_tia_bias(lms7002m_state_t* m, unsigned ict_main)
+{
+    if (_lms7002m_is_none(m) || ict_main > 31)
+        return -EINVAL;
+
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->tia_ict[i] = (uint8_t)ict_main;
+    }
+    return _lms7002m_chan_reg_upd(m, RFE_0x010F, RFE_0X010F_ICT_TIAMAIN_RFE_MSK, (uint16_t)(ict_main << RFE_0X010F_ICT_TIAMAIN_RFE_OFF));
 }
 
 int lms7002m_rfe_tia_comp_get(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp *comp)

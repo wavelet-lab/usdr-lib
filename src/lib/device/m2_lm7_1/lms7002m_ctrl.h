@@ -85,6 +85,7 @@ struct lms7002_rx_lpf {
     uint8_t path;                      // lms7002m_rbb_path_t
     bool calibrated;                   // measured on this chip, not from the formulas
     unsigned lo;                       // the RX LO it was measured for: the TIA pole moves with the LO frequency
+    uint8_t tia_ict;                   // TIA main bias current (ICT_TIAMAIN_RFE), by bandwidth, LO and RX input
     uint8_t rfe;                       // the RX input it is for (lms7002m_rfe_path_t): what hangs on the mixer loads the TIA
     lms7002m_lpf_params_t lad;
     struct lms7002m_tia_comp tia[3];   // for the TIA gain steps 0, -3 and -12 dB
@@ -119,6 +120,7 @@ struct lms7002_dev
     struct lms7002_rx_lpf rx_lpf[RFIC_CHANS];   // what is in the chip
     struct lms7002_rx_lpf rx_lpf_cal[RFIC_CHANS][LMS7002_RX_LPF_SLOTS]; // calibrated sets, used again for their bandwidth
     uint8_t rx_lpf_cal_next[RFIC_CHANS];
+    bool rx_dc_stale;                  // the TIA bias was changed since the RX DC calibration
 
     // Stream params
     uint8_t rxcgen_div;
