@@ -50,7 +50,9 @@ enum {
 
 enum {
     XSDR_INT_REFCLK = 26000000,
-    XSDR_SISO_RATE = 72000000,
+    // Two-channel LML works up to here with the LMS 1.25V rail at 1360 mV (12 of 12 opens on xSDR at
+    // 72..80 MSPS, 6 of 12 at 82); above it the link goes single-channel double pump. It was 72 MSPS
+    XSDR_SISO_RATE = 80000000,
 };
 
 // 1001011 - PDAC80501MDQFT
