@@ -1360,7 +1360,7 @@ static unsigned _find_idx(int value, const int* list, unsigned count)
         if (list[i] == IGNORE_IDX)
             continue;
 
-        if (list[i] < value)
+        if (list[i] <= value)
             break;
     }
     return i;
