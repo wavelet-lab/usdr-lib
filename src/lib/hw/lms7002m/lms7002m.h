@@ -415,6 +415,8 @@ enum lms7002m_tbb_mode {
 };
 typedef enum lms7002m_tbb_mode lms7002m_tbb_mode_t;
 
+// TBB_BYP: the current amplifier straight into the real pole stage with its capacitors bypassed (BYPLADDER_TBB), no
+// filter at all
 int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tbb_mode_t mode);
 
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);

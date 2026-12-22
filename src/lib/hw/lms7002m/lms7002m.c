@@ -1182,8 +1182,15 @@ static uint32_t _lms7002m_tbb_en_reg(const lms7002m_state_t* m, unsigned i)
         (path == TBB_HBF) ? 0 : 1u, //PD_LPFH_TBB,
         0, //PD_LPFIAMP_TBB,
         (path == TBB_LAD) ? 0 : 1u, //PD_LPFLAD_TBB,
-        (path == TBB_LAD) ? 0 : 1u, //PD_LPFS5_TBB,
+        (path == TBB_HBF) ? 1u : 0, //PD_LPFS5_TBB: the bypass goes through it too
         mode != TBB_MODE_DISABLE && !m->tx_analog_off[i]);
+}
+
+// TBB_0x010A: the ladder bypass; the capacitors of the TBB filters at 0, the real pole stage with its capacitors
+// bypassed (TBB_LPFS5) and its resistor at 0
+static uint32_t _lms7002m_tbb_lpf_reg(const lms7002m_state_t* m, unsigned i)
+{
+    return MAKE_LMS7002M_TBB_0x010A(TBB_0X010A_TSTIN_TBB_DISABLED, (m->tbb[i].path == TBB_BYP) ? 1 : 0, 0, 0);
 }
 
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
@@ -2241,17 +2248,14 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
         m->tbb[i].mode = mode;
     }
 
-    // TBB_0x0105 by channel: one of them may be held off by lms7002m_tx_analog_en()
+    // By channel: one of them may be held off by lms7002m_tx_analog_en(), and the paths can differ
     int res = _lms7002m_chan_reg_wr(m, _lms7002m_tbb_en_reg(m, 0), _lms7002m_tbb_en_reg(m, 1));
+    res = res ? res : _lms7002m_chan_reg_wr(m, _lms7002m_tbb_lpf_reg(m, 0), _lms7002m_tbb_lpf_reg(m, 1));
     if (res)
         return res;
 
-    uint32_t tbb_regs[] = {
-        MAKE_LMS7002M_TBB_0x010A(TBB_0X010A_TSTIN_TBB_DISABLED, 0, 0, 0),
-        MAKE_LMS7002M_TBB_LPFS5(1),
-    };
-
-    return lms7002m_spi_post(m, tbb_regs, SIZEOF_ARRAY(tbb_regs));
+    uint32_t reg = MAKE_LMS7002M_TBB_LPFS5(1);
+    return lms7002m_spi_post(m, &reg, 1);
 }
 
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params)
