@@ -1646,7 +1646,18 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : lms7002m_mac_set(&d->xdev.base.lmsstate, LMS7_CH_AB);
         res = res ? res : lms7002m_xxtsp_bst(&d->xdev.base.lmsstate, LMS_TXTSP);
 
+        // The TXTSP BIST drives a test pattern into the DAC; the DC calibration
+        // comparators must see a quiet output, so wait for the BIST to finish
+        res = res ? res : xsdr_tsp_bist_wait(&d->xdev);
+
+        // The stream isn't running yet and the FPGA TX interface holds its last
+        // sample (non-zero after a previous session), which the calibration would
+        // take for DC: feed TXTSP with a zero test signal while it runs
+        res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_DC, 0, 0);
+        res = res ? res : usleep(2000);
         res = res ? res : lms7002m_dc_corr_en(&d->xdev.base.lmsstate, d->xdev.base.rx_run[0], d->xdev.base.rx_run[1], d->xdev.base.tx_run[0], d->xdev.base.tx_run[1]);
+        res = res ? res : usleep(2000);
+        res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
     }
 
     return res;

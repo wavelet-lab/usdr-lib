@@ -921,6 +921,26 @@ int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool 
 
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
 {
+    // The sense of the TX comparators depends on the TBB filter in use. With the wrong
+    // DCCAL_CMPCFG the search goes the wrong way and the DC DACs end up at the rails (LO as
+    // strong as the signal). Measured on xSDR: the ladder path (up to 20 MHz) needs 1,
+    // the high band path needs 0
+    const unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
+    unsigned cmpcfg_tx[2] = { 1, 1 };
+    int res = 0;
+    for (unsigned ch = 0; ch < 2; ch++) {
+        uint16_t tbb = 0;
+        if (!(ch == 0 ? txaen : txben))
+            continue;
+
+        res = res ? res : lms7002m_mac_set(m, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res = res ? res : lms7002m_spi_rd(m, TBB_0x0105, &tbb);
+        cmpcfg_tx[ch] = GET_LMS7002M_TBB_0X0105_PD_LPFH_TBB(tbb) ? 1 : 0;
+    }
+    res = res ? res : lms7002m_mac_set(m, mac);
+    if (res)
+        return res;
+
     uint32_t regs[] = {
         MAKE_LMS7002M_DC_PD((rxaen || rxben || txaen || txben) ? 1u : 0, // DCMODE,
                             rxben ? 0 : 1u, //PD_DCDAC_RXB,
@@ -932,11 +952,11 @@ int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen,
                             txben ? 0 : 1u, //PD_DCCMP_TXB,
                             txaen ? 0 : 1u //PD_DCCMP_TXA)
                             ),
-        MAKE_LMS7002M_DC_0x05C2(0, 0, 0, 0, 0, 0, 0, 0,
+        MAKE_LMS7002M_DC_0x05C2(1, 1, 1, 1, cmpcfg_tx[1], cmpcfg_tx[1], cmpcfg_tx[0], cmpcfg_tx[0],
                                 0, 0, 0, 0, 0, 0, 0, 0),
         MAKE_LMS7002M_DC_0x05CB(255, 255),
 
-        MAKE_LMS7002M_DC_0x05C2(0, 0, 0, 0, 0, 0, 0, 0,
+        MAKE_LMS7002M_DC_0x05C2(1, 1, 1, 1, cmpcfg_tx[1], cmpcfg_tx[1], cmpcfg_tx[0], cmpcfg_tx[0],
                                 rxben, rxben, rxaen, rxaen, txben, txben, txaen, txaen),
     };
 

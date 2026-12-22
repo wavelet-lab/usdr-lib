@@ -1203,6 +1203,34 @@ int xsdr_reset_extfe(xsdr_dev_t *d)
     return res;
 }
 
+int xsdr_tsp_bist_wait(xsdr_dev_t *d)
+{
+    lldev_t dev = d->base.lmsstate.dev;
+    int res = 0;
+    bool done = false;
+
+    for (unsigned i = 0; !res && !done && i < 100; i++) {
+        done = true;
+        for (unsigned ch = 0; !res && ch < 2; ch++) {
+            bool done_tx = false, done_rx = false;
+            res = res ? res : lms7002m_mac_set(&d->base.lmsstate, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
+            res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_TXTSP, &done_tx);
+            res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_RXTSP, &done_rx);
+            if (!done_tx || !done_rx)
+                done = false;
+        }
+        if (!done)
+            res = res ? res : usleep(5000);
+    }
+
+    if (!res && !done) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TSP BIST is still running!\n");
+    }
+
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
+    return res;
+}
+
 int xsdr_check_rxtx_quality(xsdr_dev_t *d, int fix)
 {
     // Set IQ gen, to check TSPCLK alignment

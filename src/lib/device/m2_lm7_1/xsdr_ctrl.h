@@ -261,6 +261,9 @@ int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 
 int xsdr_reset_extfe(xsdr_dev_t *d);
 
+// Wait for TXTSP and RXTSP BIST to finish on both channels; leaves MAC at AB
+int xsdr_tsp_bist_wait(xsdr_dev_t *d);
+
 int xsdr_check_rxtx_quality(xsdr_dev_t *d, int fix);
 
 #ifndef NO_IGPO
