@@ -797,6 +797,166 @@ static int _xsdr_rx_deskew(xsdr_dev_t *d)
     return res;
 }
 
+// RX phase from one-slot pulses.
+// The LFSR pattern has every Q word inverted against its I word, so a pin is never low for two slots
+// and then high for one. That is the case the LMS7002M pads handle worst: the rising edge into the third
+// LML slot (BI with the default mapping) is late, on D0 by about 1 ns, and a pin that has to be high for
+// that slot only may never get there. On xSDR at 80 MSPS the phases that read such pulses right are 5..10
+// steps out of the 13 the LFSR check accepts, in the lower part of that window; at 82 MSPS 0..5, above
+// that none. So for fast two-channel rates the phase the LFSR scan picked is checked, and moved, with
+// constants from the RXTSP test generator: zeros in three slots, a value in BI.
+enum {
+    RXPAT_MIN_RATE = 60000000, // below it the two windows are the same (measured 40..78 MSPS)
+    RXPAT_SPAN = 7,            // phases looked at on each side of the LFSR choice
+    RXPAT_WORDS = 32,          // captured words per pattern and phase
+    RXPAT_VALUES = 4,
+    RXPAT_DC_BYP_MSK = 0x4,    // DC_BYP of RXTSP 0x040C in the cached register
+};
+
+static int _xsdr_rxpat_capture(xsdr_dev_t *d, uint32_t *ca, uint32_t *cb)
+{
+    int res = 0;
+    res = res ? res : xsdr_phy_capture_start(d, 1);
+    res = res ? res : usleep(10);
+    res = res ? res : xsdr_phy_capture_start(d, 0);
+    res = res ? res : xsdr_phy_capture_get(d, 0, RXPAT_WORDS, ca);
+    res = res ? res : xsdr_phy_capture_get(d, 1, RXPAT_WORDS, cb);
+    return res;
+}
+
+static int _xsdr_rxpat_set(xsdr_dev_t *d, int16_t ai, int16_t aq, int16_t bi, int16_t bq)
+{
+    int res = 0;
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_A);
+    res = res ? res : lms7002m_xxtsp_gen(&d->base.lmsstate, LMS_RXTSP, XXTSP_DC, ai, aq);
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_B);
+    res = res ? res : lms7002m_xxtsp_gen(&d->base.lmsstate, LMS_RXTSP, XXTSP_DC, bi, bq);
+    return res;
+}
+
+static int _xsdr_rx_pattern_refine(xsdr_dev_t *d, bool rx_master)
+{
+    lldev_t dev = d->base.lmsstate.dev;
+    // 16 bit TSP words, the upper 12 bits go out. What comes out is not exactly what goes in (the TSP
+    // rounds), so every value is read back first with the same value in all four slots, where nothing
+    // moves and any phase reads it right. 1 and 2 are there for D0, the pin that fails first.
+    static const int16_t vals[RXPAT_VALUES] = { 0x0010, 0x0020, 0x7fe0, 0x5550 };
+    uint32_t ca[RXPAT_WORDS], cb[RXPAT_WORDS];
+    uint32_t ref[RXPAT_VALUES], ref0 = 0;
+    bool use[RXPAT_VALUES];
+    bool bad[2 * RXPAT_SPAN + 1];
+    const int p0 = d->lmlcal_rx_phase;
+    int res = 0;
+
+    if (!d->new_rev || d->ssdr || d->xilinx_usp || d->dpump || d->siso_sdr_active_rx || d->rx_override_phase ||
+        d->s_rxrate < RXPAT_MIN_RATE || !d->base.rx_run[0] || !d->base.rx_run[1] || getenv("XSDR_NO_RX_PATTERN"))
+        return 0;
+
+    const bool dc_byp = (d->base.lmsstate.reg_rxtsp_dscpcfg[0] & RXPAT_DC_BYP_MSK) != 0;
+    // The LFSR scan leaves the LML on the LFSR source
+    res = res ? res : lms7002m_set_lmlrx_mode(&d->base, XSDR_LMLRX_NORMAL);
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
+    res = res ? res : lms7002m_rxtsp_dc_corr(&d->base.lmsstate, true, 7);
+
+    // Reference readings
+    for (int v = -1; !res && v < RXPAT_VALUES; v++) {
+        int16_t x = (v < 0) ? 0 : vals[v];
+        res = res ? res : _xsdr_rxpat_set(d, x, x, x, x);
+        res = res ? res : usleep(100);
+        res = res ? res : _xsdr_rxpat_capture(d, ca, cb);
+        if (res)
+            break;
+
+        uint32_t r = ca[0] & 0xfff;
+        bool stable = true;
+        for (unsigned i = 0; i < RXPAT_WORDS; i++) {
+            if ((ca[i] & 0xffffff) != (r | (r << 12)) || (cb[i] & 0xffffff) != (r | (r << 12)))
+                stable = false;
+        }
+        if (v < 0) {
+            ref0 = r;
+            if (!stable) {
+                // Not even a constant comes through: leave it to the LFSR result
+                USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "RX pattern check: constant zero doesn't read back, skipped\n");
+                goto restore;
+            }
+        } else {
+            ref[v] = r;
+            use[v] = stable && (r != ref0);
+        }
+    }
+
+    if (!res) {
+        bool any = false;
+        for (unsigned v = 0; v < RXPAT_VALUES; v++)
+            any = any || use[v];
+        if (!any) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "RX pattern check: no test value reads back, skipped\n");
+            goto restore;
+        }
+    }
+
+    for (int off = -RXPAT_SPAN; !res && off <= RXPAT_SPAN; off++) {
+        int ph = p0 + off;
+        bad[off + RXPAT_SPAN] = true;
+        if (ph < 1 || ph > 4*63)
+            continue;
+
+        res = res ? res : xsdr_configure_lml_mmcm_tx(d, rx_master, ph, 0, 0);
+        res = res ? res : _xsdr_rxserdes_reset(d);
+        res = res ? res : usleep(100);
+
+        bool b = false;
+        for (unsigned v = 0; !res && !b && v < RXPAT_VALUES; v++) {
+            if (!use[v])
+                continue;
+
+            res = res ? res : _xsdr_rxpat_set(d, 0, 0, vals[v], 0);
+            res = res ? res : _xsdr_rxpat_capture(d, ca, cb);
+            for (unsigned i = 0; !res && i < RXPAT_WORDS; i++) {
+                if ((ca[i] & 0xffffff) != (ref0 | (ref0 << 12)) || (cb[i] & 0xffffff) != (ref[v] | (ref0 << 12)))
+                    b = true;
+            }
+        }
+        bad[off + RXPAT_SPAN] = b;
+    }
+
+    if (!res) {
+        // Longest clean run; of equal ones the one nearer to the LFSR choice
+        int best_lo = 0, best_len = 0, run = 0;
+        for (int i = 0; i <= 2 * RXPAT_SPAN + 1; i++) {
+            if (i <= 2 * RXPAT_SPAN && !bad[i]) {
+                run++;
+                continue;
+            }
+            if (run > best_len || (run == best_len && run > 0 &&
+                                   abs(2 * (i - run) + run - 1 - 2 * RXPAT_SPAN) < abs(2 * best_lo + best_len - 1 - 2 * RXPAT_SPAN))) {
+                best_len = run;
+                best_lo = i - run;
+            }
+            run = 0;
+        }
+
+        if (best_len == 0) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "RX LML: one-slot pulses don't read right at any phase %d..%d, the LFSR one (%d) is kept; RX data will have bit errors in the third slot\n",
+                        p0 - RXPAT_SPAN - 1, p0 + RXPAT_SPAN - 1, p0 - 1);
+        } else {
+            int np = p0 - RXPAT_SPAN + best_lo + (best_len - 1) / 2;
+            USDR_LL_LOG(dev, "XDEV", (best_len < 4) ? USDR_LOG_WARNING : USDR_LOG_INFO, "RX LML: one-slot pulses read right at phases %d..%d (%d), PHASE_RX %d -> %d\n",
+                        p0 - RXPAT_SPAN + best_lo - 1, p0 - RXPAT_SPAN + best_lo + best_len - 2, best_len, p0 - 1, np - 1);
+            d->lmlcal_rx_phase = np;
+        }
+    }
+
+restore:
+    res = res ? res : xsdr_configure_lml_mmcm_tx(d, rx_master, d->lmlcal_rx_phase, 0, 0);
+    res = res ? res : _xsdr_rxserdes_reset(d);
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
+    res = res ? res : lms7002m_xxtsp_gen(&d->base.lmsstate, LMS_RXTSP, XXTSP_NORMAL, 0, 0);
+    res = res ? res : lms7002m_rxtsp_dc_corr(&d->base.lmsstate, dc_byp, 7);
+    return res;
+}
+
 static int _xsdr_calibrate_lml(xsdr_dev_t *d)
 {
     lldev_t dev = d->base.lmsstate.dev;
@@ -818,8 +978,13 @@ static int _xsdr_calibrate_lml(xsdr_dev_t *d)
             if (!d->siso_sdr_active_rx && d->new_rev && d->ssdr && (d->s_rxrate > 85e6 || d->s_txrate > 85e6)) {
                 res = res ? res : xsdr_set_vio(d, 1910);
             } else if (!d->siso_sdr_active_rx && d->new_rev && !d->ssdr && (d->s_rxrate > 70e6 || d->s_txrate > 70e6)) {
+                // It's the LMS 1.25V rail that widens the LML window here, VIO of 1800..1980 mV makes
+                // no difference. Measured on xSDR in two-channel mode, RX window at 72 / 80 MSPS:
+                // 1240 mV: 980 ps / no link; 1280: 1150 / 200; 1320: 1190 / 670; 1360: 1230 / 875
+                // That is the LFSR window. A pin high for the third slot only (see _xsdr_rx_pattern_refine)
+                // has a narrower one, at 80 MSPS on a warm board, in 85 ps steps: 1280 mV: none; 1380: 1..9; 1420: 6..10
                 res = res ? res : xsdr_set_vio(d, 1940);
-                res = res ? res : xsdr_set_lms125vdd(d, 1320);
+                res = res ? res : xsdr_set_lms125vdd(d, 1420);
             } else if (!d->siso_sdr_active_rx && !d->new_rev && (d->s_rxrate > 50e6 || d->s_txrate > 50e6)) {
                 res = res ? res : xsdr_set_vio(d, ((d->s_rxrate > 60e6 || d->s_txrate > 60e6)) ? 2150 : 1960);
             }
@@ -987,6 +1152,10 @@ recalibrate_rx:
             }
 
             d->lmlcal_rx_phase = phase_m;
+
+            // Before the TX phase is looked for: the MMCM is set up again for every phase tried here
+            if (rx_badness == 0)
+                res = res ? res : _xsdr_rx_pattern_refine(d, mmcm_rx_only_path);
 
             if (mmcm_rx_only_path)
                 goto no_tx;
