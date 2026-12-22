@@ -1102,6 +1102,84 @@ pages:
       name: REV
     - bits: '5:0'
       name: MASK
+- name: MADC
+  regs:
+  - addr: '0x0600'
+    name: CTRL
+    fields:
+    - bits: '15:8'
+      name: DAC_CLKDIV
+      desc: Clock division ratio of the measurement loop
+    - bits: 1
+      name: RSSIMODE
+      desc: 0 - the loop measures all inputs by itself, 1 - the DAC is set by DAC_VAL and the comparators are read
+    - bits: 0
+      name: PD
+  - addr: '0x0601'
+    name: CMPSTATUS
+    fields:
+    - bits: 5
+      name: TEMPREF
+    - bits: 4
+      name: TEMPVPTAT
+    - bits: 3
+      name: RSSI2
+    - bits: 2
+      name: RSSI1
+    - bits: 1
+      name: PDET2
+    - bits: 0
+      name: PDET1
+  - addr: '0x0602'
+    name: CMPCFG
+    fields:
+    - bits: '13:9'
+      name: BIAS
+      desc: Reference bias current of the measurement ADC
+    - bits: '8:6'
+      name: HYSCMP
+      desc: Comparator hysteresis
+    - bits: 5
+      name: TEMPREF
+    - bits: 4
+      name: TEMPVPTAT
+    - bits: 3
+      name: RSSI2
+    - bits: 2
+      name: RSSI1
+    - bits: 1
+      name: PDET2
+    - bits: 0
+      name: PDET1
+  - addr: '0x0603'
+    name: DAC
+    fields:
+    - bits: '7:0'
+      name: VAL
+      desc: DAC value with RSSIMODE 1
+  - addr: '0x0604'
+    name: PDET
+    fields:
+    - bits: '15:8'
+      name: PDET2_VAL
+    - bits: '7:0'
+      name: PDET1_VAL
+  - addr: '0x0605'
+    name: RSSI
+    fields:
+    - bits: '15:8'
+      name: RSSI2_VAL
+    - bits: '7:0'
+      name: RSSI1_VAL
+  - addr: '0x0606'
+    name: TEMP
+    fields:
+    - bits: '15:8'
+      name: TREF_VAL
+      desc: Reference input (with MUX_BIAS_OUT 1 the 600 mV reference of the resistor calibration)
+    - bits: '7:0'
+      name: TVPTAT_VAL
+      desc: PTAT input (with MUX_BIAS_OUT 1 the voltage over the bias resistor)
 - name: RBB
   regs:
   - addr: '0x0115'

@@ -129,6 +129,8 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
 
 
     out->reg_mac = reset_regs[1];
+    out->chip_mask = (uint8_t)GET_LMS7002M_LML_0X002F_MASK(ver);
+    out->rp_calib = LMS7002M_RP_CALIB_RESET;
 
     memset(out->rfe, 0, sizeof(out->rfe));
     memset(out->rbb, 0, sizeof(out->rbb));
@@ -921,6 +923,151 @@ mac_restore:
     return res;
 }
 
+
+// BIAS_0x0084 isn't read back: its write word is made from the state. mux is MUX_BIAS_OUT, 0 outside the calibration
+static uint32_t _lms7002m_bias_reg(const lms7002m_state_t* m, unsigned mux)
+{
+    return MAKE_LMS7002M_BIAS_0x0084(mux, m->rp_calib, 0, 0, 0, 0, 0);
+}
+
+int lms7002m_bias_rp_set(lms7002m_state_t* m, unsigned code)
+{
+    if (code > 31)
+        return -EINVAL;
+
+    m->rp_calib = (uint8_t)code;
+    uint32_t reg = _lms7002m_bias_reg(m, 0);
+    return lms7002m_spi_post(m, &reg, 1);
+}
+
+enum {
+    // After a step of the DAC, and after a step of the trim (the bias currents move)
+    MADC_DAC_SETTLE_US = 1000,
+    MADC_TRIM_SETTLE_US = 3000,
+    // The reference is put at this DAC value by the reference bias of the ADC, to the step of that bias
+    MADC_REF_DAC = 170,
+    MADC_REF_MIN = 130,
+    MADC_REF_MAX = 200,
+};
+
+// The measurement ADC is used by hand (RSSIMODE 1: the DAC is set, the comparators are read): its own measurement
+// loop has no clock yet when the chip has just been powered. The input behind the comparator(s) in msk as the
+// smallest DAC value the comparator reads 1 at (256: at none). Measured on xSDR against the loop: 2 .. 3 lower for
+// both inputs, the same value every time
+static int _lms7002m_madc_convert(lms7002m_state_t* m, uint16_t msk, unsigned *val)
+{
+    unsigned lo = 0, hi = 256;
+    int res = 0;
+    while (lo < hi && !res) {
+        const unsigned mid = (lo + hi) / 2;
+        uint32_t reg = MAKE_LMS7002M_MADC_DAC(mid);
+        uint16_t st = 0;
+        res = lms7002m_spi_post(m, &reg, 1);
+        usleep(MADC_DAC_SETTLE_US);
+        res = res ? res : lms7002m_spi_rd(m, MADC_CMPSTATUS, &st);
+        if (st & msk)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    *val = lo;
+    return res;
+}
+
+static int _lms7002m_bias_rp_trim(lms7002m_state_t* m, unsigned code)
+{
+    m->rp_calib = (uint8_t)code;
+    uint32_t reg = _lms7002m_bias_reg(m, 1);
+    int res = lms7002m_spi_post(m, &reg, 1);
+    usleep(MADC_TRIM_SETTLE_US);
+    return res;
+}
+
+int lms7002m_bias_rp_calibrate(lms7002m_state_t* m, struct lms7002m_bias_rp_cal *out)
+{
+    if (m->chip_mask == 0)
+        return -ENOTSUP;
+
+    const uint8_t was = m->rp_calib;
+    unsigned adc_bias, code = was, ref = 0, rp = 0, rp_was = 0;
+    uint16_t st = 0;
+    int res;
+
+    // The reference and the resistor to the ADC. Its own reference first: the DAC held at MADC_REF_DAC, the bias
+    // raised until the comparator of the reference input trips
+    uint32_t regs_on[] = {
+        _lms7002m_bias_reg(m, 1),
+        MAKE_LMS7002M_MADC_CTRL(15, 1, 0),
+        MAKE_LMS7002M_MADC_DAC(MADC_REF_DAC),
+    };
+    res = lms7002m_spi_post(m, regs_on, SIZEOF_ARRAY(regs_on));
+    for (adc_bias = 8; adc_bias < 32 && !res; adc_bias++) {
+        uint32_t reg = MAKE_LMS7002M_MADC_CMPCFG(adc_bias, 0, 0, 0, 0, 0, 0, 0);
+        res = lms7002m_spi_post(m, &reg, 1);
+        usleep(MADC_TRIM_SETTLE_US);
+        res = res ? res : lms7002m_spi_rd(m, MADC_CMPSTATUS, &st);
+        if (!res && (st & MADC_CMPSTATUS_TEMPREF_MSK))
+            break;
+    }
+    if (!res && adc_bias == 32)
+        res = -EIO;
+
+    res = res ? res : _lms7002m_madc_convert(m, MADC_CMPSTATUS_TEMPREF_MSK, &ref);
+    res = res ? res : _lms7002m_madc_convert(m, MADC_CMPSTATUS_TEMPVPTAT_MSK, &rp_was);
+    if (!res && (ref < MADC_REF_MIN || ref > MADC_REF_MAX))
+        res = -EIO;
+
+    if (!res) {
+        // The voltage over the resistor falls with the code. With the DAC at the reference: the first code the
+        // comparator of the resistor reads 1 at (resistor not above the reference)
+        uint32_t reg = MAKE_LMS7002M_MADC_DAC(ref);
+        unsigned lo = 0, hi = 32;
+        res = lms7002m_spi_post(m, &reg, 1);
+        while (lo < hi && !res) {
+            const unsigned mid = (lo + hi) / 2;
+            res = _lms7002m_bias_rp_trim(m, mid);
+            res = res ? res : lms7002m_spi_rd(m, MADC_CMPSTATUS, &st);
+            if (st & MADC_CMPSTATUS_TEMPVPTAT_MSK)
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        code = (lo > 31) ? 31 : lo;
+
+        // That one or the one before it, whichever is nearer (the one before if they are as near)
+        unsigned rp_b = 0;
+        res = res ? res : _lms7002m_bias_rp_trim(m, code);
+        res = res ? res : _lms7002m_madc_convert(m, MADC_CMPSTATUS_TEMPVPTAT_MSK, &rp);
+        if (!res && code > 0 && rp <= ref) {
+            res = _lms7002m_bias_rp_trim(m, code - 1);
+            res = res ? res : _lms7002m_madc_convert(m, MADC_CMPSTATUS_TEMPVPTAT_MSK, &rp_b);
+            if (!res && abs((int)rp_b - (int)ref) <= abs((int)ref - (int)rp)) {
+                code--;
+                rp = rp_b;
+            }
+        }
+    }
+
+    // The code found or the one from before; the ADC off, as it is after reset
+    m->rp_calib = (uint8_t)(res ? was : code);
+    uint32_t regs_off[] = {
+        _lms7002m_bias_reg(m, 0),
+        MAKE_LMS7002M_MADC_CTRL(15, 0, 1),
+        MAKE_LMS7002M_MADC_CMPCFG(16, 0, 0, 0, 0, 0, 0, 0),
+        MAKE_LMS7002M_MADC_DAC(0),
+    };
+    int res2 = lms7002m_spi_post(m, regs_off, SIZEOF_ARRAY(regs_off));
+
+    if (out) {
+        out->code = m->rp_calib;
+        out->code_was = was;
+        out->adc_bias = (uint8_t)(adc_bias > 31 ? 31 : adc_bias);
+        out->ref = (uint8_t)(ref > 255 ? 255 : ref);
+        out->res = (uint8_t)(rp > 255 ? 255 : rp);
+        out->res_was = (uint8_t)(rp_was > 255 ? 255 : rp_was);
+    }
+    return res ? res : res2;
+}
 
 // AFE_0x0082 isn't read back: its write word is made from the state, the same in every function that writes it
 static uint32_t _lms7002m_afe_reg(const lms7002m_state_t* m)

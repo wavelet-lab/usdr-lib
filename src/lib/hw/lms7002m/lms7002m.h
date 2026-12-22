@@ -28,6 +28,8 @@ struct lms7002m_tia_comp {
 };
 // What the chip has after reset, for every gain step
 #define LMS7002M_TIA_COMP_RESET { 230, 12, 4 }
+// RP_CALIB_BIAS after reset
+#define LMS7002M_RP_CALIB_RESET 16
 // ICT_TIAMAIN_RFE after reset
 #define LMS7002M_ICT_TIAMAIN_RESET 2
 
@@ -64,6 +66,8 @@ struct lms7002m_state {
     struct lms7002m_rbb_cfg rbb[2];
     struct lms7002m_trf_cfg trf[2];
     struct lms7002m_tbb_cfg tbb[2];
+    uint8_t chip_mask;                       // MASK of the chip: from 1 on it has the measurement ADC (0x0600)
+    uint8_t rp_calib;                        // RP_CALIB_BIAS, the trim of the bias resistor
     bool rxen[2], txen[2];                   // AFE: ADC / DAC of the channel on, lms7002m_afe_enable()
     bool tx_analog_off[2];                   // lms7002m_tx_analog_en(false): EN_G_TBB and EN_G_TRF of the channel held off
     struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
@@ -173,6 +177,23 @@ typedef enum lms7002m_sxx_path lms7002m_sxx_path_t;
 // NOTE: These functios preserve mac
 int lms7002m_sxx_disable(lms7002m_state_t* m, lms7002m_sxx_path_t rx);
 int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t rx, unsigned fref, unsigned lofreq, bool lochen);
+
+// BIAS
+// The bias currents of the chip are set by an on-chip resistor that comes out of the process a few percent off;
+// RP_CALIB_BIAS (0 .. 31, 16 after reset, about 1 % a step) trims it
+struct lms7002m_bias_rp_cal {
+    uint8_t code;      // the code found, and set
+    uint8_t code_was;  // the code before
+    uint8_t adc_bias;  // reference bias the measurement ADC needed
+    uint8_t ref;       // reading of the reference (DAC value)
+    uint8_t res;       // reading of the resistor at the code found
+    uint8_t res_was;   // reading of the resistor at the code before
+};
+// Finds the trim with the chip's own measurement ADC: the voltage over the resistor against the 600 mV reference,
+// for the code where they are nearest. About 70 ms; needs nothing but the chip powered, no clock.
+// -ENOTSUP for a chip without the ADC (MASK 0), -EIO if the ADC gives nothing usable; the code stays as it was then
+int lms7002m_bias_rp_calibrate(lms7002m_state_t* m, struct lms7002m_bias_rp_cal *out);
+int lms7002m_bias_rp_set(lms7002m_state_t* m, unsigned code);
 
 // XBUF, AFE, LDO
 int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb);

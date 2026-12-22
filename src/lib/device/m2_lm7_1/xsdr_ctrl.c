@@ -2792,6 +2792,20 @@ int xsdr_pwren(xsdr_dev_t *d, bool on)
     if (res)
         return res;
 
+    if (on) {
+        // The trim of the bias resistor, before anything that depends on the bias currents is set, tuned or
+        // calibrated. Without it the chip works as before, at the code it has after reset
+        struct lms7002m_bias_rp_cal rp;
+        int rpres = lms7002m_bias_rp_calibrate(&d->base.lmsstate, &rp);
+        if (rpres) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "LMS7002M bias resistor calibration failed: %d (ADC bias %d, reference %d); trim left at %d\n",
+                        rpres, rp.adc_bias, rp.ref, rp.code);
+        } else {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "LMS7002M bias resistor trim %d -> %d: resistor %d -> %d against reference %d (ADC bias %d)\n",
+                        rp.code_was, rp.code, rp.res_was, rp.res, rp.ref, rp.adc_bias);
+        }
+    }
+
     d->pwr_en = on;
     return res;
 }
