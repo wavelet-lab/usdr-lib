@@ -1046,11 +1046,23 @@ int dev_m2_lm7_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value
             flags |= XSDR_CAL_TXLO | XSDR_CAL_TXIQIMB | XSDR_CAL_RXLO | XSDR_CAL_RXIQIMB;
         } else if (strcmp(v, "lo") == 0) {
             flags |= XSDR_CAL_TXLO | XSDR_CAL_RXLO;
+        } else if (strcmp(v, "rxalign") == 0) {
+            flags |= XSDR_CAL_RXALIGN;
+        } else if (strcmp(v, "rxaligncheck") == 0) {
+            flags |= XSDR_CAL_RXALIGN | (XSDR_RXALIGN_CHECK << 12);
         } else {
             return -EINVAL;
         }
     } else if (value & 262144) {
         chan = 1;
+    }
+
+    if (flags & XSDR_CAL_RXALIGN) {
+        // RX A / B alignment; bits 12..15 are its XSDR_RXALIGN_* options
+        res = xsdr_rx_align(&d->xdev, (flags >> 12) & 0xf);
+        flags &= ~(XSDR_CAL_RXALIGN | 0xf000);
+        if (res || (flags & (XSDR_CAL_TXLO | XSDR_CAL_RXLO | XSDR_CAL_TXIQIMB | XSDR_CAL_RXIQIMB)) == 0)
+            return res;
     }
 
     res = xsdr_calibrate(&d->xdev, chan, flags, &d->cal_data[0]);

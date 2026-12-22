@@ -17,6 +17,7 @@ struct lms7002m_rfe_cfg {
     uint16_t lna : 4; // LNA gain
     uint16_t lbg : 4; // Loopback gain
     uint16_t tia : 2; // Tia gain
+    uint16_t lbiso : 1; // Loopback with the LNA inputs shorted (RFE_MODE_LOOPBACKRF_ISOLATED)
 };
 
 struct lms7002m_trf_cfg {
@@ -152,6 +153,10 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t rx, unsigned fref
 
 // XBUF, AFE, LDO
 int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb);
+// Powers the RX ADC of the given channel(s) off and on, the rest of the AFE stays as it is. The clock of an ADC
+// comes back in any of the CGEN periods that make one ADC clock period, so its sampling moment moves against the
+// other ADC
+int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb);
 
 // DCCAL
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb);
@@ -202,6 +207,10 @@ int lms7002m_xxtsp_gen(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, lms7002m_xxtsp
 
 int lms7002m_xxtsp_cmix(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t freq);
 
+// Bypasses every stage of the TSP (mixer, filters, correctors, AGC) in the selected channel(s), or puts back the
+// bypasses the configuration asks for. What is configured (lms7002m_xxtsp_cmix() etc.) isn't changed
+int lms7002m_xxtsp_bypass(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, bool bypass);
+
 int lms7002m_xxtsp_iq_gcorr(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, unsigned ig, unsigned qg);
 int lms7002m_xxtsp_iq_phcorr(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int acorr);
 
@@ -218,10 +227,19 @@ enum lms7002m_rfe_mode {
     RFE_MODE_DISABLE,
     RFE_MODE_NORMAL,
     RFE_MODE_LOOPBACKRF,
+    // RF loopback for measurements between the two channels: as RFE_MODE_LOOPBACKRF, with the inputs of LNAL and
+    // LNAW shorted and the loopback amplifier at its default bias (ICT_LOOPB_RFE 12, not 3)
+    RFE_MODE_LOOPBACKRF_ISOLATED,
 };
 typedef enum lms7002m_rfe_mode lms7002m_rfe_mode_t;
 
 int lms7002m_rfe_path(lms7002m_state_t* m, lms7002m_rfe_path_t p, lms7002m_rfe_mode_t mode);
+
+// Powers the RX quadrature generator (the LO divider by two) of the selected channel(s) off and on. It comes back
+// in either of its two states: the signal of the channel keeps its phase or turns by 180 degrees. With both
+// channels selected the LO is held at the output divider of the SXR meanwhile and both generators are switched in
+// the same SPI write
+int lms7002m_rfe_qgen_restart(lms7002m_state_t* m);
 
 enum lms7002m_rfe_gain {
     RFE_GAIN_LNA,
@@ -270,6 +288,15 @@ enum lms7002m_lb_loss {
 
 int lms7002m_trf_gain(lms7002m_state_t* m, lms7002m_trf_gain_t gt, int gainx10, int *goutx10);
 int lms7002m_trf_gain_lb_off(lms7002m_state_t* m);
+
+// Losses of the TX pad of the selected channel(s) as register codes: the loopback output (L_LOOPB_TXPAD_TRF, 0..3,
+// 3 is the highest loss), the linearising and the main stage (LOSS_LIN_TXPAD_TRF and LOSS_MAIN_TXPAD_TRF, 0..31).
+// They aren't kept in the state: the next lms7002m_trf_path() or lms7002m_trf_gain() writes its own
+int lms7002m_trf_pad_raw(lms7002m_state_t* m, unsigned lb_loss, unsigned loss_lin, unsigned loss_main);
+
+// Powers the LO buffer of the TX mixer of the selected channel(s) off and on: the TX quadrature generator of the
+// channel comes back in either of its two states, like the RX one
+int lms7002m_trf_lobuf_restart(lms7002m_state_t* m);
 
 // RBB
 enum lms7002m_rbb_path {
@@ -322,6 +349,10 @@ int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 
 // Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);
+
+// Turns the TBB and the TRF of the selected channel(s) off or on by their EN_G alone. Paths, filters, gains and the
+// LO feed from channel A to channel B (EN_NEXTTX_TRF) stay as they are, and so does the state kept for them
+int lms7002m_tx_analog_en(lms7002m_state_t* m, bool en);
 
 // Calibration functions
 enum lms7002m_vco_comparator {

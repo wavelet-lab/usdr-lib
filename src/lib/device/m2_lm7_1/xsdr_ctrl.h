@@ -80,6 +80,15 @@ struct xsdr_dev
     bool cfg_srate_siso_rx;
     bool cfg_srate_siso_tx;
     bool siso_sdr_active_rx;
+
+    // Result of the last xsdr_rx_align()
+    bool rxal_tsp_equal;
+    bool rxal_meas;
+    bool rxal_time_ok;
+    bool rxal_quad_ok;
+    bool rxal_quad_valid;
+    int rxal_tau_ps;
+    int rxal_quad_deg;
     bool siso_sdr_active_tx;
     bool rx_port_is_1;
     bool mmcm_tx;
@@ -247,6 +256,9 @@ enum {
     XSDR_CAL_RXIQIMB = 4,
     XSDR_CAL_TXIQIMB = 8,
 
+    /* RX A / B alignment: RXTSP pair, ADC clocks, quadrature generators */
+    XSDR_CAL_RXALIGN = 16,
+
     /* TX is externally feed to TX */
     XSDR_CAL_EXT_FB = 256,
 
@@ -258,6 +270,15 @@ int xsdr_rxdccorr(xsdr_dev_t *d, uint64_t *ov);
 int xsdr_usbclk(xsdr_dev_t *d, bool uclk);
 
 int xsdr_calibrate(xsdr_dev_t *d, unsigned channel, unsigned param, int* sarray);
+
+enum {
+    XSDR_RXALIGN_CHECK   = 1,   // measure and report, reset nothing
+    XSDR_RXALIGN_NO_TSP  = 2,
+    XSDR_RXALIGN_NO_TIME = 4,
+    XSDR_RXALIGN_NO_QUAD = 8,
+};
+// Brings the two RX channels to the same sampling time and LO phase state, see xsdr_ctrl.c
+int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
 
 int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 
