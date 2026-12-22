@@ -761,6 +761,42 @@ enum {
     LML_TX_BADNESS_TOL = 100,
 };
 
+// Skew of the LML RX pins of xSDR against the latest one (D1), in ps; applied with the input delay of each
+// pin (IDELAYE2 in ddr_reciver.v), the frame goes to the middle of the range it tolerates with this table.
+// Measured at 80 MSPS in two-channel mode with the LFSR checker, one pin delayed against the others.
+// Zero-error RX window with / without: 80 MSPS 990 / 840 ps, 72 MSPS 1440 / 1200 ps, 60 MSPS 2135 / 2000 ps.
+// What is left at 80 MSPS is one pin: the rising edge of D0 (D3 next) into the BI slot comes out of
+// the LMS7002M about 0.9 ns late, a delay can't help that.
+static const uint16_t s_xsdr_rx_skew_ps[12] = { 260, 0, 390, 260, 260, 260, 390, 390, 390, 520, 390, 520 };
+enum {
+    XSDR_RX_FRAME_DLY_PS = 650,
+    RCVDLY_FRAME = 1, // xsdr_config_rcvdly() type: 0 - clock, 1 - frame, 2 + i - data bit i
+    RCVDLY_D0 = 2,
+    RCVDLY_TAPS = 32,
+};
+
+static int _xsdr_rx_deskew(xsdr_dev_t *d)
+{
+    // Per pin delays are in the 7 series receiver only; the table is for the xSDR board
+    if (!d->new_rev || d->ssdr || d->xilinx_usp || getenv("XSDR_NO_RX_DESKEW"))
+        return 0;
+
+    // IDELAYCTRL reference is 120 MHz on USB and 200 MHz on PCIe, a tap is 1 / (64 * fref)
+    const bool usb = strstr(lowlevel_get_devname(d->base.lmsstate.dev), "usb") != 0;
+    const unsigned tap_fs = usb ? 130208 : 78125;
+    int res = 0;
+
+    for (unsigned i = 0; i <= 12; i++) {
+        unsigned ps = (i == 12) ? XSDR_RX_FRAME_DLY_PS : s_xsdr_rx_skew_ps[i];
+        unsigned taps = (ps * 1000 + tap_fs / 2) / tap_fs;
+        if (taps > RCVDLY_TAPS - 1)
+            taps = RCVDLY_TAPS - 1;
+
+        res = res ? res : xsdr_config_rcvdly(d, (i == 12) ? RCVDLY_FRAME : RCVDLY_D0 + i, taps);
+    }
+    return res;
+}
+
 static int _xsdr_calibrate_lml(xsdr_dev_t *d)
 {
     lldev_t dev = d->base.lmsstate.dev;
@@ -807,6 +843,7 @@ static int _xsdr_calibrate_lml(xsdr_dev_t *d)
             res = res ? res : lms7002m_streaming_up(&d->base, RFIC_LMS7_RX, LMS7_CH_AB, 0, LMS7_CH_NONE, 0);
         }
 
+        res = res ? res : _xsdr_rx_deskew(d);
         res = res ? res : xsdr_configure_lml_mmcm_tx(d, mmcm_rx_only_path, 0, 0, 0);
         res = res ? res : lms7002m_limelight_reset(&d->base.lmsstate);
         res = res ? res : _xsdr_rxserdes_reset(d);
