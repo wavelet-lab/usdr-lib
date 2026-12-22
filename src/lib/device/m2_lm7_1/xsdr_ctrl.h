@@ -259,8 +259,16 @@ enum {
     /* RX A / B alignment: RXTSP pair, ADC clocks, quadrature generators */
     XSDR_CAL_RXALIGN = 16,
 
+    /* RX filter: the ladder and the TIA pole of every TIA gain step for the bandwidth that is set */
+    XSDR_CAL_RXLPF = 32,
+    /* RX filter: measure and report what is set, change nothing */
+    XSDR_CAL_RXLPF_CHECK = 64,
+
     /* TX is externally feed to TX */
     XSDR_CAL_EXT_FB = 256,
+
+    /* Both channels in one pass, for what can do that (the RX filter) */
+    XSDR_CAL_ALLCH = 512,
 
     XSDR_DONT_SETBACK = 65536,
 };
@@ -279,6 +287,10 @@ enum {
 };
 // Brings the two RX channels to the same sampling time and LO phase state, see xsdr_ctrl.c
 int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
+
+// Tunes the RX filter of the channels in chmask (bit 0 A, bit 1 B) for the bandwidth that is set, or with check_only
+// measures it; see xsdr_ctrl.c. The result is kept and used whenever that bandwidth is set again
+int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
 
 int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 
