@@ -34,6 +34,7 @@ struct lms7002m_rbb_cfg {
     uint8_t lpf_lnh : 1; // 0 - HBF, 1 - LBF
     uint8_t ext_ad : 1;
     //uint8_t blocker : 1;
+    uint8_t pga;         // PGA gain, dB
 };
 
 struct lms7002m_state {
@@ -232,6 +233,10 @@ typedef enum lms7002m_rfe_gain lms7002m_rfe_gain_t;
 
 // Attenuation in dB * 10, e.g. for 3dB 30 should be given
 int lms7002m_rfe_gain(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int gainx10, int *goutx10);
+// The gain that is set in the selected channel (A when both are), as lms7002m_rfe_gain() takes it: setting what this
+// returns gives the same step
+int lms7002m_rfe_gain_get(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int *goutx10);
+
 
 // TRF
 enum lms7002m_trf_path {
@@ -285,6 +290,7 @@ typedef enum lms7002m_rbb_mode lms7002m_rbb_mode_t;
 
 int lms7002m_rbb_path(lms7002m_state_t* m, lms7002m_rbb_path_t path, lms7002m_rbb_mode_t mode);
 
+// The gain of the selected channel(s) is kept in rbb[].pga
 int lms7002m_rbb_pga(lms7002m_state_t* m, int gainx10);
 
 int lms7002m_rbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);

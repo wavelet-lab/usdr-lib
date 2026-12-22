@@ -796,6 +796,14 @@ int lms7002m_streaming_up(lms7002_dev_t *d, unsigned dir,
             if (res)
                 return res;
 
+            // The gains that are kept go into the chip, so that what is read back from the state is what the
+            // chip has. Until a gain is set these are the reset values; the PGA gets the bias currents
+            // lms7002m_rbb_pga() sets with any gain
+            res = lms7002m_rbb_pga(&d->lmsstate, 10 * d->lmsstate.rbb[ich].pga);
+            res = res ? res : lms7002m_rfe_gain(&d->lmsstate, RFE_GAIN_NONE, 0, NULL);
+            if (res)
+                return res;
+
             if (d->rx_dsp[ich].set) {
                 USDR_LL_LOG(d->lmsstate.dev, "XDEV", USDR_LOG_INFO,  "RBB Restore DSP[%d]=%d\n",
                             ich, d->rx_dsp[ich].value);

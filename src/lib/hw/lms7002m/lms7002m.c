@@ -139,8 +139,10 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     out->reg_txtsp_dscmode[0] = out->reg_txtsp_dscmode[1] = 0;
     out->reg_txtsp_hbdo_iq[0] = out->reg_txtsp_hbdo_iq[1] = 0;
 
-    out->rfe[0].tia = out->rfe[1].tia = 1;
-    out->rfe[0].lna = out->rfe[1].lna = 12;
+    // The gains the chip has after reset: G_LNA_RFE 15 and G_TIA_RFE 3 (both 0 dB), G_RXLOOPB_RFE 0, G_PGA_RBB 11
+    out->rfe[0].tia = out->rfe[1].tia = 3;
+    out->rfe[0].lna = out->rfe[1].lna = 15;
+    out->rbb[0].pga = out->rbb[1].pga = 11;
 
     out->reg_tbb_gc_corr[0] = 0;
     out->reg_tbb_gc_corr[1] = 0;
@@ -1353,6 +1355,19 @@ enum {
     IGNORE_IDX = 100000, // Not allowed tap
 };
 
+// Attenuation in dB * 10 against the register code
+static const int s_lna_attens[] = {
+    IGNORE_IDX, 300, 270, 240, 210, 180, 150, 120, 90, 60, 50, 40, 30, 20, 10, 0
+};
+static const int s_tia_attens[] = {
+    IGNORE_IDX, 120, 30, 0
+};
+static const int s_lb_attens[] = {
+    400, 240, 170, 140, 110, 90, 75, 62, 50, 40, 30, 24, 16, 10, 5, 0
+};
+
+// The first step that attenuates no more than asked: a value from the list gives its own step, a value between two
+// steps gives the one with more gain
 static unsigned _find_idx(int value, const int* list, unsigned count)
 {
     unsigned i;
@@ -1366,34 +1381,40 @@ static unsigned _find_idx(int value, const int* list, unsigned count)
     return i;
 }
 
+int lms7002m_rfe_gain_get(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int *goutx10)
+{
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    const unsigned i = _lms7002m_check_chan(m, 0) ? 0 : 1;
+    switch (gain) {
+    case RFE_GAIN_LNA: *goutx10 = -s_lna_attens[m->rfe[i].lna]; break;
+    case RFE_GAIN_TIA: *goutx10 = -s_tia_attens[m->rfe[i].tia]; break;
+    case RFE_GAIN_RFB: *goutx10 = -s_lb_attens[m->rfe[i].lbg]; break;
+    default: return -EINVAL;
+    }
+    return 0;
+}
+
 int lms7002m_rfe_gain(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int gainx10, int *goutx10)
 {
-    static const int lna_attens[] = {
-        IGNORE_IDX, 300, 270, 240, 210, 180, 150, 120, 90, 60, 50, 40, 30, 20, 10, 0
-    };
-    static const int tia_attens[] = {
-        IGNORE_IDX, 120, 30, 0
-    };
-    static const int lb_attens[] = {
-        400, 240, 170, 140, 110, 90, 75, 62, 50, 40, 30, 24, 16, 10, 5, 0
-    };
     unsigned idx;
 
     switch (gain) {
     case RFE_GAIN_LNA:
-        idx = _find_idx(-gainx10, lna_attens, SIZEOF_ARRAY(lna_attens) - 1);
+        idx = _find_idx(-gainx10, s_lna_attens, SIZEOF_ARRAY(s_lna_attens) - 1);
         if (goutx10)
-            *goutx10 = -lna_attens[idx];
+            *goutx10 = -s_lna_attens[idx];
         goto update_vals;
     case RFE_GAIN_TIA:
-        idx = _find_idx(-gainx10, tia_attens, SIZEOF_ARRAY(tia_attens) - 1);
+        idx = _find_idx(-gainx10, s_tia_attens, SIZEOF_ARRAY(s_tia_attens) - 1);
         if (goutx10)
-            *goutx10 = -tia_attens[idx];
+            *goutx10 = -s_tia_attens[idx];
         goto update_vals;
     case RFE_GAIN_RFB:
-        idx = _find_idx(-gainx10, lb_attens, SIZEOF_ARRAY(lb_attens) - 1);
+        idx = _find_idx(-gainx10, s_lb_attens, SIZEOF_ARRAY(s_lb_attens) - 1);
         if (goutx10)
-            *goutx10 = -lb_attens[idx];
+            *goutx10 = -s_lb_attens[idx];
         goto update_vals;
     update_vals:
         for (unsigned i = 0; i < 2; i++) {
@@ -1591,6 +1612,11 @@ int lms7002m_rbb_pga(lms7002m_state_t* m, int gainx10)
     unsigned gain = gainx10 / 10;
     unsigned rcc_ctl = rcc_corr[gain];
     unsigned c_ctl = (gain < 8) ? 3u : (gain < 13) ? 2u : (gain < 21) ? 1u : 0;
+
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->rbb[i].pga = gain;
+    }
 
     uint32_t regs[] = {
         MAKE_LMS7002M_RBB_0x0119(0, 20, 20, gain),
