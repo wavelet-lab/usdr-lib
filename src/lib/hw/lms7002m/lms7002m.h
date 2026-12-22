@@ -320,6 +320,7 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 
+// Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);
 
 // Calibration functions

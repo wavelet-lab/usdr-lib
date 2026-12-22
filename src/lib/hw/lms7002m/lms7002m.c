@@ -1737,34 +1737,48 @@ int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params)
     return 0;
 }
 
+// The current amplifier gain of the selected channel(s): what the filter asks for plus the correction of the channel,
+// after the filter resistors when lpf is given
+static int _lms7002m_tbb_iamp_wr(lms7002m_state_t* m, const lms7002m_lpf_params_t* lpf)
+{
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    uint32_t regs[2 * 3 + 1], j = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+
+        uint16_t mac = m->reg_mac;
+        int gc = CLAMP((int)m->reg_tbb_gc_corr[i] + (int)m->reg_tbb_gc[i], 1, 63);
+        SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
+        regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
+        if (lpf) {
+            regs[j++] = MAKE_LMS7002M_TBB_0x0109(lpf->r, lpf->r);
+        }
+        regs[j++] = MAKE_LMS7002M_TBB_0x0108((unsigned)gc, 12, 12);
+    }
+    regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
+
+    return lms7002m_spi_post(m, regs, j);
+}
+
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params)
 {
-    // TODO channel A/B
-    int gc = m->reg_tbb_gc_corr[0];
-    m->reg_tbb_gc[0] = m->reg_tbb_gc[1] = params.rcc;
-
-    gc = CLAMP(gc + params.rcc, 1, 63);
-
-    uint32_t tbb_regs[] = {
-        MAKE_LMS7002M_TBB_0x0109(params.r, params.r),
-        MAKE_LMS7002M_TBB_0x0108(gc, 12, 12),
-    };
-
-    return lms7002m_spi_post(m, tbb_regs, SIZEOF_ARRAY(tbb_regs));
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->reg_tbb_gc[i] = params.rcc;
+    }
+    return _lms7002m_tbb_iamp_wr(m, &params);
 }
 
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain)
 {
-    int gc = m->reg_tbb_gc[0];
-    m->reg_tbb_gc_corr[0] = m->reg_tbb_gc_corr[1] = gain;
-
-    gc = CLAMP(gain + gc, 1, 63);
-
-    uint32_t tbb_regs[] = {
-        MAKE_LMS7002M_TBB_0x0108(gc, 12, 12),
-    };
-
-    return lms7002m_spi_post(m, tbb_regs, SIZEOF_ARRAY(tbb_regs));
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->reg_tbb_gc_corr[i] = gain;
+    }
+    return _lms7002m_tbb_iamp_wr(m, NULL);
 }
 
 lms7002m_trf_path_t lms7002m_trf_from_rfe_path(lms7002m_rfe_path_t rfe_path)
