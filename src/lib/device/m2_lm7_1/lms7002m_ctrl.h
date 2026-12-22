@@ -99,6 +99,16 @@ enum { LMS7002_RX_LPF_SLOTS = 4 };
 // TIA gain steps in the order of lms7002_rx_lpf.tia[], as lms7002m_rfe_gain() takes them
 extern const int16_t lms7002_rx_lpf_tia_gains[3];
 
+// The TX filter of a channel: the ladder up to 32 MHz, the high band biquad above; the TX baseband is 3 dB down at
+// the same corner as the RX chain, LMS7002_RX_LPF_CORNER(bw). The capacitors (lpf.c) are what a calibration moves: the gain
+// stays as it is
+struct lms7002_tx_lpf {
+    unsigned bw;                       // as lms7002m_tbb_bandwidth() takes it; 0: never set
+    uint8_t path;                      // lms7002m_tbb_path_t
+    bool calibrated;                   // measured on this chip, not from the formulas
+    lms7002m_lpf_params_t lpf;         // as lms7002m_tbb_lpf_raw() takes it
+};
+
 struct lms7002_dev
 {
     lms7002m_state_t lmsstate;
@@ -120,6 +130,9 @@ struct lms7002_dev
     struct lms7002_rx_lpf rx_lpf[RFIC_CHANS];   // what is in the chip
     struct lms7002_rx_lpf rx_lpf_cal[RFIC_CHANS][LMS7002_RX_LPF_SLOTS]; // calibrated sets, used again for their bandwidth
     uint8_t rx_lpf_cal_next[RFIC_CHANS];
+    struct lms7002_tx_lpf tx_lpf[RFIC_CHANS];   // what is in the chip
+    struct lms7002_tx_lpf tx_lpf_cal[RFIC_CHANS][LMS7002_RX_LPF_SLOTS];
+    uint8_t tx_lpf_cal_next[RFIC_CHANS];
     bool rx_dc_stale;                  // the TIA bias was changed since the RX DC calibration
 
     // Stream params
@@ -178,7 +191,11 @@ void lms7002m_rx_lpf_def(unsigned bw, unsigned lo, unsigned rfe, struct lms7002_
 int lms7002m_rx_lpf_write(lms7002_dev_t *d, const struct lms7002_rx_lpf *f, bool loopback);
 // Keeps a calibrated set for channel ch (0, 1): lms7002m_rbb_bandwidth() takes it from then on for f->bw near f->lo
 int lms7002m_rx_lpf_cal_put(lms7002_dev_t *d, unsigned ch, const struct lms7002_rx_lpf *f);
+// Sets the TX filter of the selected channel(s): a calibrated set when there is one for bw, the formulas otherwise
 int lms7002m_tbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback);
+void lms7002m_tx_lpf_def(unsigned bw, struct lms7002_tx_lpf *f);
+int lms7002m_tx_lpf_write(lms7002_dev_t *d, const struct lms7002_tx_lpf *f, bool loopback);
+int lms7002m_tx_lpf_cal_put(lms7002_dev_t *d, unsigned ch, const struct lms7002_tx_lpf *f);
 
 int lms7002m_init(lms7002_dev_t* d, lldev_t dev, unsigned subdev, unsigned refclk);
 

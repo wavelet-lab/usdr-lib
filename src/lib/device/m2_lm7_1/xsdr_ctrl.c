@@ -4811,6 +4811,221 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
     return (check_only || all_ok) ? 0 : -ERANGE;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// TX filter calibration
+//
+// The TX filter is the ladder up to 32 MHz of bandwidth, the high band biquad above (lms7002_tx_lpf). The TX baseband
+// (current amplifier, filter, real pole stage) is brought to 3 dB down at the same corner as the RX chain,
+// 0.8 of the bandwidth, with the capacitors of the TBB (CCAL_LPFLAD_TBB, about 1.5 % a step) and nothing else: they don't
+// move the gain or the DC, the resistors do.
+// It is read with the tools of the RX filter calibration through the baseband loopback of the channel: the TX DC test
+// signal moved to the test frequency by the TXTSP mixer (at the DAC rate, before the filter), the TBB output into the
+// PGA of the same RX channel (the RX filters out of it), the RXTSP mixer and the FPGA capture as for RX. On xSDR that
+// reads the corners of the ladder as the RF output does within 2 %, and the ones of the biquad 4 .. 6 % higher than
+// the RF output, which rolls off by itself from about 40 MHz. No LO is used, the RF part stays as it is with the pad at
+// its highest loss.
+enum {
+    TXLPF_C0 = 54,             // the capacitors go as CCAL + 54 (see lms7002m_tbb_lpf_def())
+};
+
+struct txlpf_res {
+    struct lms7002_tx_lpf set, was;
+    bool ok;                   // the search ended where it should
+    bool at_end;               // the capacitors are at the end of their range and still away from 3 dB down
+    double before, at;         // dB at the corner before anything was changed, and where the search ended
+    double shape[4];           // dB at 1/4, 1/2, 3/4 of the corner and at the corner
+    double hd2, hd3;           // of the test tone, dBc
+    double lin, lin_step;      // change of the corner reading for a test tone lin_step dB lower
+};
+
+static const char* _txlpf_path_name(unsigned path)
+{
+    return (path == TBB_LAD) ? "ladder" : (path == TBB_HBF) ? "high band biquad" : "no filter";
+}
+
+// The TX of channel ch alone sends the test signal into its own RX through the baseband loopback
+static int _xsdr_txlpf_source(xsdr_dev_t *d, struct lpf_ctx *c, unsigned ch)
+{
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    int res = 0;
+
+    c->ch = ch;
+    res = res ? res : lms7002m_mac_set(lms, (ch == 0) ? LMS7_CH_B : LMS7_CH_A);
+    res = res ? res : lms7002m_xxtsp_gen(lms, LMS_TXTSP, XXTSP_DC, 0, 0);
+    res = res ? res : lms7002m_mac_set(lms, ch + 1);
+    res = res ? res : lms7002m_rbb_path(lms, RBB_BYP, RBB_MODE_LOOPBACK);
+    res = res ? res : _xsdr_rxal_gain(d, &c->al, 0, LPF_PGA);
+    res = res ? res : _xsdr_lpf_dc(d, c, 0x2000);
+    res = res ? res : usleep(5000);
+    return res;
+}
+
+// The TX baseband of channel c->ch. With tune: where it is at the corner, and unless check_only the capacitors for
+// 3 dB down there. Without: what it does under the corner
+static int _xsdr_txlpf_channel(xsdr_dev_t *d, struct lpf_ctx *c, bool tune, bool check_only, struct txlpf_res *r)
+{
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    struct lpf_tone t;
+    const double fc = LMS7002_RX_LPF_CORNER(r->set.bw);
+    int res = 0;
+
+    int m_ref = (int)floor(fc / 16 / c->bin);
+    if (m_ref < 1)
+        m_ref = 1;
+
+    res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
+    res = res ? res : lms7002m_tx_lpf_write(&d->base, &r->set, true);
+    res = res ? res : _xsdr_lpf_level(d, c, m_ref, &t);
+    if (tune) {
+        res = res ? res : _xsdr_lpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &r->before, NULL);
+        r->at = r->before;
+        if (!check_only) {
+            const struct lpf_knob caps = { &r->set.lpf.c, 0, 31, TXLPF_C0, -1 };
+            res = res ? res : _xsdr_lpf_search(d, c, &r->set.lpf, &caps, 0, 0, fc, t.amp, NULL, &r->at, &r->at_end, &r->ok);
+        }
+    } else if (!res) {
+        r->hd2 = t.hd2;
+        r->hd3 = t.hd3;
+        res = _xsdr_lpf_check(d, c, m_ref, fc, &t, r->shape, &r->lin, &r->lin_step);
+    }
+    return res;
+}
+
+int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
+{
+    lldev_t dev = d->base.lmsstate.dev;
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    struct lpf_ctx c;
+    struct txlpf_res r[2];
+    int res = 0, res2;
+    const uint64_t ts0 = clock_get_time();
+
+    // Read through the RX of the same channel
+    chmask &= (d->base.tx_run[0] && d->base.rx_run[0] ? 1u : 0) | (d->base.tx_run[1] && d->base.rx_run[1] ? 2u : 0);
+    if (chmask == 0 || d->siso_sdr_active_rx || d->base.cgen_clk == 0 || d->base.rxcgen_div == 0 || d->base.txcgen_div == 0 ||
+        d->base.rxtsp_div == 0) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration needs the TX and the RX of the channel running\n");
+        return -EINVAL;
+    }
+
+    const double fs_adc = (double)d->base.cgen_clk / d->base.rxcgen_div;
+    memset(&c, 0, sizeof(c));
+    memset(r, 0, sizeof(r));
+    c.tx = true;
+    c.fs_dac = (double)d->base.cgen_clk / d->base.txcgen_div;
+    c.bins_adc = LPF_WORDS * d->base.rxtsp_div;
+    c.bin = fs_adc / c.bins_adc;
+    c.sgn_cap = 1;
+    c.sgn_nco = 1;
+    c.both_sides = true;
+    c.al.rxrate = fs_adc / d->base.rxtsp_div;
+
+    for (unsigned ch = 0; ch < 2; ch++) {
+        r[ch].set = d->base.tx_lpf[ch];
+        r[ch].was = d->base.tx_lpf[ch];
+        r[ch].ok = true;
+        if (!(chmask & (1u << ch)))
+            continue;
+
+        const unsigned bw = r[ch].set.bw;
+        if (bw == 0 || r[ch].set.path == TBB_BYP) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: no filter is in use at a bandwidth of %.1f MHz\n", 'A' + ch, bw / 1e6);
+            return -EINVAL;
+        }
+        // The reference low against the corner, the corner within what the aliases cover and away from the DAC rate
+        if (c.bin > LMS7002_RX_LPF_CORNER(bw) / 4 || bw * 1.2 > fs_adc * 6 || bw * 1.2 > c.fs_dac / 3) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: a bandwidth of %.2f MHz can't be measured at an LML rate of %.2f MHz, ADC %.2f MHz, DAC %.2f MHz\n",
+                        'A' + ch, bw / 1e6, c.al.rxrate / 1e6, fs_adc / 1e6, c.fs_dac / 1e6);
+            return -EINVAL;
+        }
+    }
+
+    res = xsdr_tsp_bist_wait(d);
+    res = res ? res : _xsdr_rxal_save(d, &c.al);
+    if (res)
+        return res;
+
+    // Both TSP bypassed, the RF output of TX down as far as the pad goes
+    res = res ? res : lms7002m_mac_set(lms, LMS7_CH_AB);
+    res = res ? res : lms7002m_xxtsp_bypass(lms, LMS_TXTSP, true);
+    res = res ? res : lms7002m_xxtsp_bypass(lms, LMS_RXTSP, true);
+    res = res ? res : lms7002m_trf_pad_raw(lms, 3, 31, 31);
+
+    for (unsigned ch = 0; ch < 2 && !res; ch++) {
+        if (!(chmask & (1u << ch)))
+            continue;
+
+        res = res ? res : _xsdr_txlpf_source(d, &c, ch);
+        res = res ? res : lms7002m_mac_set(lms, ch + 1);
+        res = res ? res : lms7002m_tx_lpf_write(&d->base, &r[ch].set, true);
+        if (!res && c.meas == 0)
+            res = _xsdr_lpf_signs(d, &c);
+        res = res ? res : _xsdr_txlpf_channel(d, &c, true, check_only, &r[ch]);
+    }
+
+    // As for the RX filter: the two channels are alike, and the mean keeps them together
+    if (!res && !check_only && chmask == 3 && r[0].set.bw == r[1].set.bw) {
+        r[0].set.lpf.c = r[1].set.lpf.c = (r[0].set.lpf.c + r[1].set.lpf.c + 1) / 2;
+    }
+    for (unsigned ch = 0; ch < 2 && !res; ch++) {
+        if (!(chmask & (1u << ch)))
+            continue;
+
+        res = res ? res : _xsdr_txlpf_source(d, &c, ch);
+        res = res ? res : _xsdr_txlpf_channel(d, &c, false, check_only, &r[ch]);
+    }
+
+    // Back to the mode the channels were in, with the new filter
+    res2 = _xsdr_rxal_restore(d, &c.al);
+    res = res ? res : res2;
+    for (unsigned ch = 0; ch < 2; ch++) {
+        if (!res && !check_only && (chmask & (1u << ch))) {
+            res2 = lms7002m_tx_lpf_cal_put(&d->base, ch, &r[ch].set);
+            res = res ? res : res2;
+        }
+        res2 = lms7002m_mac_set(lms, ch + 1);
+        res2 = res2 ? res2 : (d->base.tx_run[ch] ? lms7002m_tbb_bandwidth(&d->base, r[ch].was.bw, false) : 0);
+        res2 = res2 ? res2 : lms7002m_xxtsp_cmix(lms, LMS_TXTSP, d->base.tx_dsp[ch].set ? (int32_t)d->base.tx_dsp[ch].value : 0);
+        res2 = res2 ? res2 : lms7002m_xxtsp_cmix(lms, LMS_RXTSP, d->base.rx_dsp[ch].set ? (int32_t)d->base.rx_dsp[ch].value : 0);
+        res = res ? res : res2;
+    }
+    res2 = lms7002m_mac_set(lms, LMS7_CH_AB);
+    res2 = res2 ? res2 : lms7002m_xxtsp_bypass(lms, LMS_TXTSP, false);
+    res2 = res2 ? res2 : lms7002m_xxtsp_bypass(lms, LMS_RXTSP, false);
+    res = res ? res : res2;
+
+    const double secs = (double)(clock_get_time() - ts0) / LPF_CLOCK_HZ;
+    if (res) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration failed: %d%s (%u captures, %.1f s)\n", res,
+                    res == -ENOLINK ? ": no test tone through the loopback" : res == -ERANGE ? ": a reading out of the range of the ADC or lost in the noise" : "",
+                    c.meas, secs);
+        return res;
+    }
+
+    bool all_ok = true;
+    for (unsigned ch = 0; ch < 2; ch++) {
+        if (!(chmask & (1u << ch)))
+            continue;
+
+        const struct txlpf_res *q = &r[ch];
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s %c: bandwidth %.2f MHz (%s), corner %.2f MHz: %.1f / %.1f / %.1f dB at 1/4, 1/2 and 3/4 of the corner, %.1f dB at the corner (was %.1f); C %u -> %u, R %u\n",
+                    check_only ? "check" : "calibration", 'A' + ch, q->set.bw / 1e6, _txlpf_path_name(q->set.path),
+                    LMS7002_RX_LPF_CORNER(q->set.bw) / 1e6, q->shape[0], q->shape[1], q->shape[2], q->shape[3], q->before, q->was.lpf.c, q->set.lpf.c, q->set.lpf.r);
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s %c: test tone HD2 %.0f dBc, HD3 %.0f dBc; the corner reading moves by %.2f dB with the tone %.0f dB lower\n",
+                    check_only ? "check" : "calibration", 'A' + ch, q->hd2, q->hd3, q->lin, q->lin_step);
+        if (!check_only && q->at_end) {
+            // As far as the filter goes: kept, not a failure
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: the capacitors are at the end of the range (C %u, R %u) and %.1f dB down at the corner\n",
+                        'A' + ch, q->set.lpf.c, q->set.lpf.r, -q->at);
+        } else if (!check_only && !q->ok) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: the search ended away from 3 dB down; the nearest setting is kept\n", 'A' + ch);
+            all_ok = false;
+        }
+    }
+    USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s: %u captures, %.1f s\n", check_only ? "check" : "calibration", c.meas, secs);
+    return (check_only || all_ok) ? 0 : -ERANGE;
+}
+
 // Modification tables
 //       | RXLO | TXLO | Feedback band from | RXnco | TXgen/nco |
 // RXLO  |  -   |  -   |          -         |   -   |     -     |
@@ -4853,6 +5068,11 @@ int xsdr_calibrate(xsdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
     if (res)
         return res;
 
+    if (param & (XSDR_CAL_TXLPF | XSDR_CAL_TXLPF_CHECK)) {
+        res = xsdr_tx_lpf_calibrate(d, (param & XSDR_CAL_ALLCH) ? 3 : (1u << channel), (param & XSDR_CAL_TXLPF) == 0);
+        if (res || (param & (XSDR_CAL_RXLPF | XSDR_CAL_RXLPF_CHECK | XSDR_CAL_RXLO | XSDR_CAL_TXLO | XSDR_CAL_RXIQIMB | XSDR_CAL_TXIQIMB)) == 0)
+            return res;
+    }
     if (param & (XSDR_CAL_RXLPF | XSDR_CAL_RXLPF_CHECK)) {
         // First: the corrections below are for the filter that is there when they are found
         res = xsdr_rx_lpf_calibrate(d, (param & XSDR_CAL_ALLCH) ? 3 : (1u << channel), (param & XSDR_CAL_RXLPF) == 0);

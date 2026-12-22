@@ -869,25 +869,46 @@ int lms7002m_rx_lpf_write(lms7002_dev_t *d, const struct lms7002_rx_lpf *f, bool
     return res;
 }
 
+// Slot of a calibrated set: the one `same` is true for, or the next one in turn
+static unsigned _lpf_slot(uint8_t *next, const bool same[LMS7002_RX_LPF_SLOTS])
+{
+    for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
+        if (same[i])
+            return i;
+    }
+    const unsigned slot = *next % LMS7002_RX_LPF_SLOTS;
+    *next = (uint8_t)((slot + 1) % LMS7002_RX_LPF_SLOTS);
+    return slot;
+}
+
 int lms7002m_rx_lpf_cal_put(lms7002_dev_t *d, unsigned ch, const struct lms7002_rx_lpf *f)
 {
     if (ch >= RFIC_CHANS || f->bw == 0)
         return -EINVAL;
 
     // In place of the set of the same bandwidth and LO range when there is one
-    unsigned slot = d->rx_lpf_cal_next[ch] % LMS7002_RX_LPF_SLOTS;
-    bool same = false;
+    bool same[LMS7002_RX_LPF_SLOTS];
     for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
-        if (d->rx_lpf_cal[ch][i].bw == f->bw && d->rx_lpf_cal[ch][i].rfe == f->rfe && LMS7002_RX_LPF_LO_NEAR(f->lo, d->rx_lpf_cal[ch][i].lo)) {
-            slot = i;
-            same = true;
-        }
+        same[i] = d->rx_lpf_cal[ch][i].bw == f->bw && d->rx_lpf_cal[ch][i].rfe == f->rfe && LMS7002_RX_LPF_LO_NEAR(f->lo, d->rx_lpf_cal[ch][i].lo);
     }
-    if (!same)
-        d->rx_lpf_cal_next[ch] = (uint8_t)((slot + 1) % LMS7002_RX_LPF_SLOTS);
-
+    const unsigned slot = _lpf_slot(&d->rx_lpf_cal_next[ch], same);
     d->rx_lpf_cal[ch][slot] = *f;
     d->rx_lpf_cal[ch][slot].calibrated = true;
+    return 0;
+}
+
+int lms7002m_tx_lpf_cal_put(lms7002_dev_t *d, unsigned ch, const struct lms7002_tx_lpf *f)
+{
+    if (ch >= RFIC_CHANS || f->bw == 0)
+        return -EINVAL;
+
+    bool same[LMS7002_RX_LPF_SLOTS];
+    for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
+        same[i] = d->tx_lpf_cal[ch][i].bw == f->bw;
+    }
+    const unsigned slot = _lpf_slot(&d->tx_lpf_cal_next[ch], same);
+    d->tx_lpf_cal[ch][slot] = *f;
+    d->tx_lpf_cal[ch][slot].calibrated = true;
     return 0;
 }
 
@@ -922,17 +943,46 @@ int lms7002m_rbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
     return res ? res : res2;
 }
 
+void lms7002m_tx_lpf_def(unsigned bw, struct lms7002_tx_lpf *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->bw = bw;
+    f->path = (bw > 200e6) ? TBB_BYP : (bw > LMS7002M_TBB_LAD_MAX) ? TBB_HBF : TBB_LAD;
+    lms7002m_tbb_lpf_def(bw, f->path == TBB_LAD, &f->lpf);
+}
+
+int lms7002m_tx_lpf_write(lms7002_dev_t *d, const struct lms7002_tx_lpf *f, bool loopback)
+{
+    int res = 0;
+    res = (res) ? res : lms7002m_tbb_path(&d->lmsstate, (lms7002m_tbb_path_t)f->path, loopback ? TBB_MODE_LOOPBACK : TBB_MODE_NORMAL);
+    res = (res) ? res : lms7002m_tbb_lpf_raw(&d->lmsstate, f->lpf);
+    return res;
+}
+
 int lms7002m_tbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
 {
-    lms7002m_lpf_params_t p;
-    lms7002m_tbb_path_t path = (bw > 200e6) ? TBB_BYP : (bw > LMS7002M_TBB_LAD_MAX) ? TBB_HBF : TBB_LAD;
+    const unsigned mac = lms7002m_mac_get(&d->lmsstate);
     int res = 0;
 
-    res = (res) ? res : lms7002m_tbb_lpf_def(bw, path == TBB_LAD, &p);
-    res = (res) ? res : lms7002m_tbb_path(&d->lmsstate, path, loopback ? TBB_MODE_LOOPBACK : TBB_MODE_NORMAL);
-    res = (res) ? res : lms7002m_tbb_lpf_raw(&d->lmsstate, p);
+    for (unsigned ch = 0; ch < RFIC_CHANS; ch++) {
+        struct lms7002_tx_lpf f;
+        if (!(mac & (ch + 1)))
+            continue;
 
-    return res;
+        lms7002m_tx_lpf_def(bw, &f);
+        for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
+            if (d->tx_lpf_cal[ch][i].bw == bw && d->tx_lpf_cal[ch][i].calibrated)
+                f = d->tx_lpf_cal[ch][i];
+        }
+
+        res = (res) ? res : lms7002m_mac_set(&d->lmsstate, ch + 1);
+        res = (res) ? res : lms7002m_tx_lpf_write(d, &f, loopback);
+        if (!res)
+            d->tx_lpf[ch] = f;
+    }
+
+    int res2 = lms7002m_mac_set(&d->lmsstate, mac);
+    return res ? res : res2;
 }
 
 int lms7002m_bb_set_badwidth(lms7002_dev_t *d,

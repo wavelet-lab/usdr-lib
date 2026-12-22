@@ -1058,6 +1058,10 @@ int dev_m2_lm7_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value
             flags |= XSDR_CAL_RXLPF | (one_chan ? 0 : XSDR_CAL_ALLCH);
         } else if (strcmp(v, "rxlpfcheck") == 0) {
             flags |= XSDR_CAL_RXLPF_CHECK | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "txlpf") == 0) {
+            flags |= XSDR_CAL_TXLPF | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "txlpfcheck") == 0) {
+            flags |= XSDR_CAL_TXLPF_CHECK | (one_chan ? 0 : XSDR_CAL_ALLCH);
         } else {
             return -EINVAL;
         }

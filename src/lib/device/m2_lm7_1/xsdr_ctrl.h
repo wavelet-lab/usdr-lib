@@ -263,11 +263,14 @@ enum {
     XSDR_CAL_RXLPF = 32,
     /* RX filter: measure and report what is set, change nothing */
     XSDR_CAL_RXLPF_CHECK = 64,
+    /* TX filter: the capacitors for the bandwidth that is set, and its check */
+    XSDR_CAL_TXLPF = 128,
+    XSDR_CAL_TXLPF_CHECK = 1024,
 
     /* TX is externally feed to TX */
     XSDR_CAL_EXT_FB = 256,
 
-    /* Both channels in one pass, for what can do that (the RX filter) */
+    /* Both channels in one pass, for what can do that (the RX and TX filters) */
     XSDR_CAL_ALLCH = 512,
 
     XSDR_DONT_SETBACK = 65536,
@@ -291,6 +294,8 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
 // Tunes the RX filter of the channels in chmask (bit 0 A, bit 1 B) for the bandwidth that is set, or with check_only
 // measures it; see xsdr_ctrl.c. The result is kept and used whenever that bandwidth is set again
 int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
+// The TX filter of the channels in chmask, through the baseband loopback: needs TX and RX of a channel running
+int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
 
 int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 
