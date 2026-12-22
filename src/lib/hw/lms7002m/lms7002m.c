@@ -1024,6 +1024,77 @@ int lms7002m_dc_corr(lms7002m_state_t* m, unsigned p, int16_t v)
 }
 
 
+int lms7002m_dc_corr_rx(lms7002m_state_t* m, bool rxa, bool rxb)
+{
+    uint16_t pd = 0, cfg = 0, st = 0;
+    int res = 0;
+    if (!rxa && !rxb)
+        return 0;
+
+    res = res ? res : lms7002m_spi_rd(m, DC_PD, &pd);
+    res = res ? res : lms7002m_spi_rd(m, DC_0x05C2, &cfg);
+    if (res)
+        return res;
+
+    uint16_t start = 0;
+    SET_LMS7002M_DC_PD_MODE(pd, 1);
+    if (rxa) {
+        SET_LMS7002M_DC_PD_DCDAC_RXA(pd, 0);
+        SET_LMS7002M_DC_PD_DCCMP_RXA(pd, 0);
+        start |= DC_0X05C2_DCCAL_START_RXAI_MSK | DC_0X05C2_DCCAL_START_RXAQ_MSK;
+    }
+    if (rxb) {
+        SET_LMS7002M_DC_PD_DCDAC_RXB(pd, 0);
+        SET_LMS7002M_DC_PD_DCCMP_RXB(pd, 0);
+        start |= DC_0X05C2_DCCAL_START_RXBI_MSK | DC_0X05C2_DCCAL_START_RXBQ_MSK;
+    }
+    // RX comparator sense as lms7002m_dc_corr_en() sets it
+    cfg |= DC_0X05C2_DCCAL_CMPCFG_RXAI_MSK | DC_0X05C2_DCCAL_CMPCFG_RXAQ_MSK | DC_0X05C2_DCCAL_CMPCFG_RXBI_MSK | DC_0X05C2_DCCAL_CMPCFG_RXBQ_MSK;
+
+    uint32_t regs[] = {
+        MAKE_LMS7002M_REG_WR(DC_PD, pd),
+        MAKE_LMS7002M_DC_0x05CB(255, 255),
+        MAKE_LMS7002M_REG_WR(DC_0x05C2, cfg & ~start),
+        MAKE_LMS7002M_REG_WR(DC_0x05C2, cfg | start),
+    };
+    res = lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+
+    // DCCAL_CAL_RXxx are up while a channel is being calibrated
+    for (unsigned i = 0; !res && i < 40; i++) {
+        usleep(500);
+        res = lms7002m_spi_rd(m, DC_STATUS, &st);
+        if (!(st & (start << 8)))
+            break;
+    }
+    if (!res && (st & (start << 8))) {
+        USDR_LOG("7002", USDR_LOG_WARNING, "RX DC calibration didn't finish: status %04x\n", st);
+        return -ETIMEDOUT;
+    }
+    return res;
+}
+
+int lms7002m_dc_corr_get(lms7002m_state_t* m, unsigned p, int* v)
+{
+    uint16_t val = 0;
+    if (p > 7)
+        return -EINVAL;
+
+    // DCRD_xx latches the DAC value into the register
+    uint32_t regs[] = {
+        MAKE_LMS7002M_REG_WR(DC_0x05C3 + p, DC_0X05C3_DCRD_TXAI_MSK),
+        MAKE_LMS7002M_REG_WR(DC_0x05C3 + p, 0),
+    };
+    int res = lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+    res = res ? res : lms7002m_spi_rd(m, DC_0x05C3 + p, &val);
+    if (res)
+        return res;
+
+    // Sign and magnitude: 10 bits of magnitude in the TX DACs, 6 in the RX ones
+    const unsigned sign = (p >= P_RXA_I) ? 0x40 : 0x400;
+    *v = (val & sign) ? -(int)(val & (sign - 1)) : (int)(val & (sign - 1));
+    return 0;
+}
+
 int lms7002m_xxtsp_bst(lms7002m_state_t* m, lms7002m_xxtsp_t tsp)
 {
     uint32_t reg_rxmod = MAKE_LMS7002M_RXTSP_0x0400(0,

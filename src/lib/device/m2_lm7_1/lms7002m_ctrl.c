@@ -204,6 +204,64 @@ static int _lms7002m_signal_event(lms7002_dev_t *d, enum sigtype t)
     return 0;
 }
 
+// RX analog DC offset. Left alone it takes most of the ADC range at high gain (0.6 .. 0.7 of full scale at 920 MHz with
+// TIA and PGA at their highest on xSDR, the rail from 2 GHz up). It comes from the mixer and the TIA: it moves with the
+// LO frequency and the RX path, hardly with the LNA gain, and scales with TIA and PGA gain. The chip's calibration is
+// run at the highest TIA and PGA gain, where a step of its DAC is largest at the ADC, and at the lowest LNA gain, to
+// keep what is on the antenna out of it; what is left at other gains is below 0.1 of full scale.
+// The DACs stop at +-63: on xSDR that is enough up to about 1.8 GHz. Above it the Q offset is larger, and the rest stays
+// in the ADC in proportion to TIA and PGA gain.
+int lms7002m_rx_dc_calibrate(lms7002_dev_t *d)
+{
+    lms7002m_state_t *m = &d->lmsstate;
+    const unsigned mac = m->reg_mac & LMS7_CH_AB;
+    int lna[2] = { 0, 0 }, tia[2] = { 0, 0 }, dac[4] = { 0, 0, 0, 0 };
+    unsigned pga[2];
+    int res = 0, res2;
+
+    if ((!d->rx_run[0] && !d->rx_run[1]) || d->rx_lo == 0)
+        return 0;
+
+    for (unsigned ch = 0; ch < 2; ch++) {
+        res = res ? res : lms7002m_mac_set(m, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res = res ? res : lms7002m_rfe_gain_get(m, RFE_GAIN_LNA, &lna[ch]);
+        res = res ? res : lms7002m_rfe_gain_get(m, RFE_GAIN_TIA, &tia[ch]);
+        pga[ch] = m->rbb[ch].pga;
+    }
+    if (res)
+        return res;
+
+    res = res ? res : lms7002m_mac_set(m, LMS7_CH_AB);
+    res = res ? res : lms7002m_rfe_gain(m, RFE_GAIN_LNA, -300, NULL);
+    res = res ? res : lms7002m_rfe_gain(m, RFE_GAIN_TIA, 0, NULL);
+    res = res ? res : lms7002m_rbb_pga(m, 310);
+    res = res ? res : usleep(2000);
+    res = res ? res : lms7002m_dc_corr_rx(m, d->rx_run[0], d->rx_run[1]);
+    for (unsigned i = 0; !res && i < 4; i++) {
+        if (d->rx_run[i / 2])
+            res = lms7002m_dc_corr_get(m, P_RXA_I + i, &dac[i]);
+    }
+
+    // The gains back, whatever happened
+    for (unsigned ch = 0; ch < 2; ch++) {
+        res2 = lms7002m_mac_set(m, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res2 = res2 ? res2 : lms7002m_rfe_gain(m, RFE_GAIN_LNA, lna[ch], NULL);
+        res2 = res2 ? res2 : lms7002m_rfe_gain(m, RFE_GAIN_TIA, tia[ch], NULL);
+        res2 = res2 ? res2 : lms7002m_rbb_pga(m, 10 * (int)pga[ch]);
+        res = res ? res : res2;
+    }
+    res2 = lms7002m_mac_set(m, mac);
+    res = res ? res : res2;
+    if (res)
+        return res;
+
+    const bool limit = abs(dac[0]) >= 63 || abs(dac[1]) >= 63 || abs(dac[2]) >= 63 || abs(dac[3]) >= 63;
+    USDR_LL_LOG(d->lmsstate.dev, "XDEV", limit ? USDR_LOG_WARNING : USDR_LOG_INFO,
+                "RX DC calibration at %.1f MHz: DAC A %d / %d, B %d / %d%s\n", d->rx_lo / 1e6, dac[0], dac[1], dac[2], dac[3],
+                limit ? ": at its limit, DC stays in the ADC at high TIA and PGA gain" : "");
+    return 0;
+}
+
 
 
 int lms7002m_set_gain(lms7002_dev_t *d,
@@ -381,6 +439,8 @@ int lms7002m_fe_set_freq(lms7002_dev_t *d,
     if ((type == RFIC_LMS7_TX_AND_RX_TDD || type == RFIC_LMS7_TUNE_RX_FDD) &&
             (d->rx_run[0] || d->rx_run[1])) {
         res = _lms7002m_signal_event(d, XSDR_RX_LO_CHANGED);
+        // The DC offset follows the LO
+        res = res ? res : lms7002m_rx_dc_calibrate(d);
         if (res)
             return res;
     }
@@ -903,6 +963,13 @@ int lms7002m_streaming_up(lms7002_dev_t *d, unsigned dir,
     //if (res)
     //    return res;
     //res = lms7_dc_init(&d->lmsstate, d->rx_run[0], d->rx_run[1], d->tx_run[0], d->tx_run[1]);
+
+    // RX DC offset, if the LO is there already (it is done again when the LO is set)
+    if (dir & RFIC_LMS7_RX) {
+        res = lms7002m_rx_dc_calibrate(d);
+        if (res)
+            return res;
+    }
 
     USDR_LL_LOG(d->lmsstate.dev, "XDEV", USDR_LOG_INFO, "configure done RUN RX:%d%d TX:%d%d\n",
              d->rx_run[1], d->rx_run[0], d->tx_run[1], d->tx_run[0]);

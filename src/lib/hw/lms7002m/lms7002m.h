@@ -176,6 +176,13 @@ enum dc_param {
 };
 int lms7002m_dc_corr(lms7002m_state_t* m, unsigned p, int16_t v);
 
+// Runs the chip's DC calibration for the RX channels given and waits for it to end (about 1 ms). The TX half of the
+// calibrator is left as it is, so this can be repeated while TX runs. The offset it takes out is the one at the
+// moment: LO frequency and RX path decide most of it, it scales with TIA and PGA gain
+int lms7002m_dc_corr_rx(lms7002m_state_t* m, bool rxa, bool rxb);
+// Value of a calibration DAC (P_TXA_I .. P_RXB_Q); the RX ones go to +-63 and stop there when the offset is larger
+int lms7002m_dc_corr_get(lms7002m_state_t* m, unsigned p, int* v);
+
 // CDS
 // int lms7002m_cds_set(lms7002m_state_t* m, bool rxalml, bool rxblml);
 

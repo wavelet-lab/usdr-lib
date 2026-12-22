@@ -1674,6 +1674,8 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : usleep(2000);
         res = res ? res : lms7002m_dc_corr_en(&d->xdev.base.lmsstate, d->xdev.base.rx_run[0], d->xdev.base.rx_run[1], d->xdev.base.tx_run[0], d->xdev.base.tx_run[1]);
         res = res ? res : usleep(2000);
+        // That did RX as well, at the gains of the moment: once more at the gains RX is to be calibrated at
+        res = res ? res : lms7002m_rx_dc_calibrate(&d->xdev.base);
         res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
 
         // LML and its clocks are final now: make sure both TXTSP are aligned

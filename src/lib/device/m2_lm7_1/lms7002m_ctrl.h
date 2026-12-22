@@ -231,4 +231,9 @@ int lms7002m_update_bandwidth(lms7002_dev_t *d, bool istx, unsigned bb_rate, boo
 int lms7002m_set_corr_param(lms7002_dev_t* d, int channel, int corr_type, int value);
 int lms7002m_set_tx_testsig(lms7002_dev_t* d, int channel, int32_t freqoffset, unsigned pwr);
 
+// Takes the analog DC offset of the running RX channels out with the chip's calibration; to be repeated after what moves
+// the offset (RX LO, RX path). The RX gains are changed for a few ms meanwhile
+int lms7002m_rx_dc_calibrate(lms7002_dev_t *d);
+
+
 #endif
