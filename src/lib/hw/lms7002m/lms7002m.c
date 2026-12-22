@@ -76,6 +76,10 @@ static int lms7002m_spi_rd(lms7002m_state_t* obj, uint16_t addr, uint16_t* data)
     return 0;
 }
 
+// Reset values of the TIA feedback and compensation, and of its feedback resistor trim, which is left alone
+#define LMS7002M_RFB_TIA_RESET 13
+static const struct lms7002m_tia_comp s_tia_comp_reset = LMS7002M_TIA_COMP_RESET;
+
 int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
                     uint32_t lms_ldo_mask,
                     bool txrx_clk,
@@ -143,6 +147,11 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     out->rfe[0].tia = out->rfe[1].tia = 3;
     out->rfe[0].lna = out->rfe[1].lna = 15;
     out->rbb[0].pga = out->rbb[1].pga = 11;
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned g = 0; g < 4; g++) {
+            out->tia_comp[i][g] = s_tia_comp_reset;
+        }
+    }
 
     out->reg_tbb_gc_corr[0] = 0;
     out->reg_tbb_gc_corr[1] = 0;
@@ -373,6 +382,11 @@ int lms7002m_mac_set(lms7002m_state_t* m, unsigned mac)
         MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac),
     };
     return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+}
+
+unsigned lms7002m_mac_get(const lms7002m_state_t* m)
+{
+    return GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
 }
 
 static bool _lms7002m_check_chan(lms7002m_state_t* m, unsigned idx)
@@ -1547,11 +1561,15 @@ int lms7002m_rfe_qgen_restart(lms7002m_state_t* m)
 
 static int _lms7002m_rfe_update_gains(lms7002m_state_t* m)
 {
-    uint32_t regs[2 * 2 + 1], j = 0;
+    uint32_t regs[2 * 4 + 1], j = 0;
     for (unsigned i = 0; i < 2; i++) {
+        // The TIA pole moves with its gain step: the feedback and compensation of the step go with it
+        const struct lms7002m_tia_comp *tc = &m->tia_comp[i][m->rfe[i].tia];
         uint16_t mac = m->reg_mac;
         SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
         regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
+        regs[j++] = MAKE_LMS7002M_RFE_0x0112(tc->ccomp, tc->cfb);
+        regs[j++] = MAKE_LMS7002M_RFE_0x0114(tc->rcomp, LMS7002M_RFB_TIA_RESET);
         regs[j++] = MAKE_LMS7002M_RFE_0x0113(
             m->rfe[i].lb ? 1 : m->rfe[i].lna,
             m->rfe[i].lb ? m->rfe[i].lbg : 0,
@@ -1605,6 +1623,47 @@ int lms7002m_rfe_gain_get(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int *go
     default: return -EINVAL;
     }
     return 0;
+}
+
+int lms7002m_rfe_tia_comp(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp comp)
+{
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    const unsigned idx = _find_idx(-tia_gainx10, s_tia_attens, SIZEOF_ARRAY(s_tia_attens) - 1);
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->tia_comp[i][idx] = comp;
+    }
+    return _lms7002m_rfe_update_gains(m);
+}
+
+int lms7002m_rfe_tia_comp_get(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp *comp)
+{
+    if (_lms7002m_is_none(m))
+        return -EINVAL;
+
+    const unsigned idx = _find_idx(-tia_gainx10, s_tia_attens, SIZEOF_ARRAY(s_tia_attens) - 1);
+    *comp = m->tia_comp[_lms7002m_check_chan(m, 0) ? 0 : 1][idx];
+    return 0;
+}
+
+void lms7002m_rfe_tia_comp_def(unsigned pole_hz, int tia_gainx10, struct lms7002m_tia_comp *comp)
+{
+    if (pole_hz == 0) {
+        comp->cfb = 1;
+        comp->ccomp = 0;
+        comp->rcomp = 15;
+        return;
+    }
+
+    // G_TIA_RFE 1 (-12 dB) has a lower feedback resistance than 2 and 3
+    const bool low = (_find_idx(-tia_gainx10, s_tia_attens, SIZEOF_ARRAY(s_tia_attens) - 1) == 1);
+    int cfb = (int)((low ? 5400e6 : 1680e6) / pole_hz) - (low ? 15 : 10);
+    cfb = CLAMP(cfb, 1, 4095);
+    comp->cfb = (uint16_t)cfb;
+    comp->ccomp = (uint8_t)CLAMP(cfb / 100 + (low ? 1 : 0), 0, 15);
+    comp->rcomp = (uint8_t)CLAMP(15 - cfb / 100, 0, 15);
 }
 
 int lms7002m_rfe_gain(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int gainx10, int *goutx10)

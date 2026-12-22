@@ -562,6 +562,25 @@ int lms7002m_set_gain(lms7002_dev_t *d,
     return res;
 }
 
+// The RX filter of the running channels again, for the RX LO and the input as they are now
+static int _lms7002m_rx_lpf_reapply(lms7002_dev_t *d)
+{
+    int res = 0;
+    for (unsigned ch = 0; !res && ch < 2; ch++) {
+        const bool was = d->rx_lpf[ch].calibrated;
+        if (!d->rx_run[ch] || d->rx_lpf[ch].bw == 0)
+            continue;
+
+        res = lms7002m_mac_set(&d->lmsstate, ch + 1);
+        res = res ? res : lms7002m_rbb_bandwidth(d, d->rx_lpf[ch].bw, false);
+        if (!res && was != d->rx_lpf[ch].calibrated) {
+            USDR_LL_LOG(d->lmsstate.dev, "XDEV", USDR_LOG_INFO, "RX[%d] filter at %.1f MHz: %s\n", ch, d->rx_lo / 1e6,
+                        d->rx_lpf[ch].calibrated ? "the calibrated set" : "the formulas, the calibrated set was for another LO or input");
+        }
+    }
+    return res;
+}
+
 int lms7002m_fe_set_freq(lms7002_dev_t *d,
                        unsigned channel,
                        unsigned type,
@@ -626,6 +645,8 @@ int lms7002m_fe_set_freq(lms7002_dev_t *d,
             if (d->rx_gain_auto[ch])
                 res = lms7002m_set_gain(d, ch == 0 ? LMS7_CH_A : LMS7_CH_B, RFIC_LMS7_RX_AUTO_GAIN, d->rx_gain_auto[ch] - 1, NULL);
         }
+        // And so does the RX filter: a calibrated set is for the LO it was found at
+        res = res ? res : _lms7002m_rx_lpf_reapply(d);
         res = res ? res : lms7002m_mac_set(&d->lmsstate, LMS7_CH_AB);
         // The DC offset follows the LO
         res = res ? res : lms7002m_rx_dc_calibrate(d);
@@ -721,6 +742,12 @@ finish:
     if (lb_change) {
         res = (res) ? res : _lms7002m_lb_status_changes(d);
     }
+    // The RX filter and the TIA bias go with the input, and the DC of the RX with the bias
+    if (!res && (d->rx_run[0] || d->rx_run[1])) {
+        const unsigned mac = lms7002m_mac_get(&d->lmsstate);
+        res = _lms7002m_rx_lpf_reapply(d);
+        res = res ? res : lms7002m_mac_set(&d->lmsstate, mac);
+    }
     return res;
 }
 
@@ -776,17 +803,82 @@ int lms7002m_fe_set_lna(lms7002_dev_t *d,
 }
 
 
+const int16_t lms7002_rx_lpf_tia_gains[3] = { 0, -30, -120 };
+
+void lms7002m_rx_lpf_def(unsigned bw, unsigned lo, unsigned rfe, struct lms7002_rx_lpf *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->bw = bw;
+    f->path = (bw > 200e6) ? RBB_BYP : (bw > 20e6) ? RBB_HBF : RBB_LBF;
+    f->rfe = (uint8_t)rfe;
+    lms7002m_rbb_lpf_def(bw, f->path == RBB_LBF, &f->lad);
+
+    // The TIA pole that goes with a ladder whose corner is at bw, before calibration: 0.72 of the corner of the
+    // chain. Without a ladder the TIA is left at its widest
+    const unsigned pole = (f->path == RBB_BYP) ? 0 : (unsigned)(0.72 * LMS7002_RX_LPF_CORNER(bw));
+    for (unsigned g = 0; g < 3; g++) {
+        lms7002m_rfe_tia_comp_def(pole, lms7002_rx_lpf_tia_gains[g], &f->tia[g]);
+    }
+}
+
+int lms7002m_rx_lpf_write(lms7002_dev_t *d, const struct lms7002_rx_lpf *f, bool loopback)
+{
+    int res = 0;
+    res = (res) ? res : lms7002m_rbb_path(&d->lmsstate, (lms7002m_rbb_path_t)f->path, loopback ? RBB_MODE_LOOPBACK : RBB_MODE_NORMAL);
+    res = (res) ? res : lms7002m_rbb_lpf_raw(&d->lmsstate, f->lad);
+    for (unsigned g = 0; g < 3; g++) {
+        res = (res) ? res : lms7002m_rfe_tia_comp(&d->lmsstate, lms7002_rx_lpf_tia_gains[g], f->tia[g]);
+    }
+    return res;
+}
+
+int lms7002m_rx_lpf_cal_put(lms7002_dev_t *d, unsigned ch, const struct lms7002_rx_lpf *f)
+{
+    if (ch >= RFIC_CHANS || f->bw == 0)
+        return -EINVAL;
+
+    // In place of the set of the same bandwidth and LO range when there is one
+    unsigned slot = d->rx_lpf_cal_next[ch] % LMS7002_RX_LPF_SLOTS;
+    bool same = false;
+    for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
+        if (d->rx_lpf_cal[ch][i].bw == f->bw && d->rx_lpf_cal[ch][i].rfe == f->rfe && LMS7002_RX_LPF_LO_NEAR(f->lo, d->rx_lpf_cal[ch][i].lo)) {
+            slot = i;
+            same = true;
+        }
+    }
+    if (!same)
+        d->rx_lpf_cal_next[ch] = (uint8_t)((slot + 1) % LMS7002_RX_LPF_SLOTS);
+
+    d->rx_lpf_cal[ch][slot] = *f;
+    d->rx_lpf_cal[ch][slot].calibrated = true;
+    return 0;
+}
+
 int lms7002m_rbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
 {
-    lms7002m_lpf_params_t p;
-    lms7002m_rbb_path_t path = (bw > 200e6) ? RBB_BYP : (bw > 20e6) ? RBB_HBF : RBB_LBF;
+    const unsigned mac = lms7002m_mac_get(&d->lmsstate);
     int res = 0;
 
-    res = (res) ? res : lms7002m_rbb_lpf_def(bw, path == RBB_LBF, &p);
-    res = (res) ? res : lms7002m_rbb_path(&d->lmsstate, path, loopback ? RBB_MODE_LOOPBACK : RBB_MODE_NORMAL);
-    res = (res) ? res : lms7002m_rbb_lpf_raw(&d->lmsstate, p);
+    for (unsigned ch = 0; ch < RFIC_CHANS; ch++) {
+        struct lms7002_rx_lpf f;
+        if (!(mac & (ch + 1)))
+            continue;
 
-    return res;
+        lms7002m_rx_lpf_def(bw, d->rx_lo, d->lmsstate.rfe[ch].path, &f);
+        for (unsigned i = 0; i < LMS7002_RX_LPF_SLOTS; i++) {
+            if (d->rx_lpf_cal[ch][i].bw == bw && d->rx_lpf_cal[ch][i].calibrated && d->rx_lpf_cal[ch][i].rfe == f.rfe &&
+                    LMS7002_RX_LPF_LO_NEAR(d->rx_lo, d->rx_lpf_cal[ch][i].lo))
+                f = d->rx_lpf_cal[ch][i];
+        }
+
+        res = (res) ? res : lms7002m_mac_set(&d->lmsstate, ch + 1);
+        res = (res) ? res : lms7002m_rx_lpf_write(d, &f, loopback);
+        if (!res)
+            d->rx_lpf[ch] = f;
+    }
+
+    int res2 = lms7002m_mac_set(&d->lmsstate, mac);
+    return res ? res : res2;
 }
 
 int lms7002m_tbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)

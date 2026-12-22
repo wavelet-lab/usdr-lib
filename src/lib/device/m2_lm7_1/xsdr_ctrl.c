@@ -3491,6 +3491,10 @@ static int _xsdr_rxal_loopback(xsdr_dev_t *d, struct rxal_ctx *c)
     // RFE: LNA off and its inputs shorted, loopback amplifier on at its default bias (without the bias, as it is
     // outside the loopback modes, a few LSB get through); RBB: PGA straight from the TIA
     res = res ? res : lms7002m_rfe_path(m, c->path, RFE_MODE_LOOPBACKRF_ISOLATED);
+    // The TIA with the feedback the chip has after reset, whatever the RX filter of the channels is set to: the
+    // time target above was found with that one (the filter setting comes back with the bandwidth at the end)
+    const struct lms7002m_tia_comp tia_reset = LMS7002M_TIA_COMP_RESET;
+    res = res ? res : lms7002m_rfe_tia_comp(m, RXAL_TIA_GAIN, tia_reset);
     res = res ? res : lms7002m_rfe_gain(m, RFE_GAIN_TIA, RXAL_TIA_GAIN, NULL);
     res = res ? res : lms7002m_rbb_path(m, RBB_BYP, RBB_MODE_NORMAL);
     // RXTSP: everything bypassed

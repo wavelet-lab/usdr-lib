@@ -20,6 +20,15 @@ struct lms7002m_rfe_cfg {
     uint16_t lbiso : 1; // Loopback with the LNA inputs shorted (RFE_MODE_LOOPBACKRF_ISOLATED)
 };
 
+// Feedback and compensation of the TIA for one of its gain steps: they set its pole, which is a part of the RX filter
+struct lms7002m_tia_comp {
+    uint16_t cfb;    // CFB_TIA_RFE, 0..4095: more is a lower pole
+    uint8_t ccomp;   // CCOMP_TIA_RFE, 0..15
+    uint8_t rcomp;   // RCOMP_TIA_RFE, 0..15
+};
+// What the chip has after reset, for every gain step
+#define LMS7002M_TIA_COMP_RESET { 230, 12, 4 }
+
 struct lms7002m_trf_cfg {
     uint16_t lb : 1; // Loopback activated
     uint16_t en : 1;
@@ -47,6 +56,7 @@ struct lms7002m_state {
     struct lms7002m_rfe_cfg rfe[2];
     struct lms7002m_rbb_cfg rbb[2];
     struct lms7002m_trf_cfg trf[2];
+    struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
 
     //Temp value for callbacks and inter proc calls
     uint16_t temp;
@@ -88,6 +98,8 @@ enum lms7002m_mac_mode {
 };
 typedef enum lms7002m_mac_mode lms7002m_mac_mode_t;
 int lms7002m_mac_set(lms7002m_state_t* m, unsigned mac);
+// The channel(s) selected now (lms7002m_mac_mode_t)
+unsigned lms7002m_mac_get(const lms7002m_state_t* m);
 
 // LimeLight
 enum lms7002m_lml_map_options {
@@ -262,6 +274,13 @@ int lms7002m_rfe_gain(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int gainx10
 // returns gives the same step
 int lms7002m_rfe_gain_get(lms7002m_state_t* m, lms7002m_rfe_gain_t gain, int *goutx10);
 
+// TIA feedback and compensation of the selected channel(s) for the TIA gain step tia_gainx10 (0, -30 or -120, as
+// lms7002m_rfe_gain() takes it). Kept per step and written with the step that is set, now and whenever the TIA gain
+// changes. Until this is called every step has the reset values (CFB 230, CCOMP 12, RCOMP 4)
+int lms7002m_rfe_tia_comp(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp comp);
+int lms7002m_rfe_tia_comp_get(lms7002m_state_t* m, int tia_gainx10, struct lms7002m_tia_comp *comp);
+// The values for a TIA pole at pole_hz before calibration (formulas), and the widest the TIA gets for 0
+void lms7002m_rfe_tia_comp_def(unsigned pole_hz, int tia_gainx10, struct lms7002m_tia_comp *comp);
 
 // TRF
 enum lms7002m_trf_path {
@@ -327,6 +346,7 @@ int lms7002m_rbb_path(lms7002m_state_t* m, lms7002m_rbb_path_t path, lms7002m_rb
 // The gain of the selected channel(s) is kept in rbb[].pga
 int lms7002m_rbb_pga(lms7002m_state_t* m, int gainx10);
 
+// R_CTL_LPF_RBB, and RCC_CTL and C_CTL of both ladders (c is cut to 8 bits for the high band one)
 int lms7002m_rbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 
 // Calculate default lpf filter parameters before calibration
