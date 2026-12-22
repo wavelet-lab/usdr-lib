@@ -263,10 +263,11 @@ int lms7002m_xxtsp_cmix(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t freq)
 // bypasses the configuration asks for. What is configured (lms7002m_xxtsp_cmix() etc.) isn't changed
 int lms7002m_xxtsp_bypass(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, bool bypass);
 
-// RXTSP of the selected channel(s) for a measurement on raw samples: everything bypassed but the mixer, which adds
-// fcw / 2^32 of the ADC rate to every frequency (it is before the decimation). Nothing of it goes into the state:
-// lms7002m_xxtsp_cmix() and lms7002m_xxtsp_bypass(false) put back what is configured
-int lms7002m_rxtsp_test_shift(lms7002m_state_t* m, int32_t fcw);
+// TSP of the selected channel(s) for a measurement on raw samples: everything bypassed but the mixer, which adds
+// fcw / 2^32 of the converter rate to every frequency (in RXTSP before the decimation, in TXTSP after the
+// interpolation). Nothing of it goes into the state: lms7002m_xxtsp_cmix() and lms7002m_xxtsp_bypass(false) put back
+// what is configured
+int lms7002m_xxtsp_test_shift(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t fcw);
 
 int lms7002m_xxtsp_iq_gcorr(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, unsigned ig, unsigned qg);
 int lms7002m_xxtsp_iq_phcorr(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int acorr);

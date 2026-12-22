@@ -3865,41 +3865,43 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param)
 //  - a corner comes from two readings either side of it, and the next setting from how the corner scales with the
 //    capacitor code, then from the last two readings, not from a search by halves: 2 .. 3 rounds;
 //  - at the reference frequency, where the mixer isn't needed, the harmonics of the tone have bins of their own too:
-//    the test level is taken down until the third one is under RXLPF_HD3_MAX.
+//    the test level is taken down until the third one is under LPF_HD3_MAX.
 // One channel at a time, with its own TX alone feeding the loopback: the other TX leaks into it (20 dB down at
 // 900 MHz) in either of two phases, and with both on single readings moved by up to 1 dB.
 // The PGA gain moves the response by 0.3 dB at most at 50 MHz, so one result holds for every PGA gain.
 // The RX LO is put back at the end; the RX A / B alignment (xsdr_rx_align) has to be done after this, not before.
 enum {
-    RXLPF_WORDS = 128,
-    RXLPF_BIN = 8,             // where the mixer puts the tone in the capture: LML rate / 16
-    RXLPF_AMP_TARGET = 400,    // 12 bit LSB at the reference frequency; the ladders peak by 3 dB over it
-    RXLPF_AMP_MIN = 60,
-    RXLPF_PEAK_MAX = 1800,
-    RXLPF_SINAD_MIN = 20,      // dB
-    RXLPF_HD3_MAX = -40,       // dBc
-    RXLPF_PGA = 12,            // dB; more only where the loopback gives too little (the PGA is as wide at any gain)
-    RXLPF_PGA_MAX = 30,
-    RXLPF_DC_MAX = 0x6000,     // I and Q of the TX test signal
-    RXLPF_DC_MIN = 0x0300,
-    RXLPF_ROUNDS = 6,
+    LPF_WORDS = 128,
+    LPF_BIN = 8,             // where the mixer puts the tone in the capture: LML rate / 16
+    LPF_AMP_TARGET = 400,    // 12 bit LSB at the reference frequency; the ladders peak by 3 dB over it
+    LPF_AMP_MIN = 60,
+    LPF_PEAK_MAX = 1800,
+    LPF_SINAD_MIN = 20,      // dB
+    LPF_HD3_MAX = -40,       // dBc
+    LPF_PGA = 12,            // dB; more only where the loopback gives too little (the PGA is as wide at any gain)
+    LPF_PGA_MAX = 30,
+    LPF_DC_MAX = 0x6000,     // I and Q of the TX test signal
+    LPF_DC_MIN = 0x0300,
+    LPF_ROUNDS = 6,
     RXLPF_TEMP_LO = 1000000000, // RX LO for the test when the one that is set has no loopback
 };
-#define RXLPF_CLOCK_HZ 1e6    // clock_get_time()
-#define RXLPF_LOG_STEP USDR_LOG_DEBUG
+#define LPF_CLOCK_HZ 1e6    // clock_get_time()
+#define LPF_LOG_STEP USDR_LOG_DEBUG
 
-struct rxlpf_tone {
+struct lpf_tone {
     double amp;                // LSB
     double sinad;              // tone against everything but the DC of the ADC, dB
     double hd2, hd3;           // dBc; only with the mixer at 0
     int peak;
 };
 
-struct rxlpf_ctx {
+struct lpf_ctx {
     struct rxal_ctx al;        // the loopback test mode and what it changed
+    bool tx;                   // the TX filter: the tone is moved by the TXTSP mixer, through the baseband loopback
     unsigned ch;               // the channel that is measured
-    unsigned lo;               // where the test tone (the TX LO) is; the RX LO is stepped around it
-    unsigned bins_adc;         // capture bins in the ADC rate: RXLPF_WORDS * decimation
+    unsigned lo;               // RX: where the test tone (the TX LO) is; the RX LO is stepped around it
+    double fs_dac;             // TX: DAC rate, Hz
+    unsigned bins_adc;         // capture bins in the ADC rate: LPF_WORDS * decimation
     double bin;                // Hz
     int sgn_cap;               // sign of the capture bin of a tone above the RX LO
     int sgn_nco;               // which way a positive fcw moves a tone
@@ -3923,20 +3925,20 @@ struct rxlpf_res {
 };
 
 // s[0], s[1]: I and Q of channel ch in time order
-static int _xsdr_rxlpf_capture(xsdr_dev_t *d, unsigned ch, int16_t s[2][RXLPF_WORDS])
+static int _xsdr_lpf_capture(xsdr_dev_t *d, unsigned ch, int16_t s[2][LPF_WORDS])
 {
-    uint32_t cw[RXLPF_WORDS];
+    uint32_t cw[LPF_WORDS];
     int res = 0;
     res = res ? res : xsdr_phy_capture_start(d, 1);
     res = res ? res : usleep(10);
     res = res ? res : xsdr_phy_capture_start(d, 0);
-    res = res ? res : xsdr_phy_capture_get(d, ch != 0, RXLPF_WORDS, cw);
+    res = res ? res : xsdr_phy_capture_get(d, ch != 0, LPF_WORDS, cw);
     if (res)
         return res;
 
     // The buffer is read newest first
-    for (unsigned i = 0; i < RXLPF_WORDS; i++) {
-        unsigned j = RXLPF_WORDS - 1 - i;
+    for (unsigned i = 0; i < LPF_WORDS; i++) {
+        unsigned j = LPF_WORDS - 1 - i;
         s[0][i] = (int16_t)((cw[j] & 0xfff) << 4) >> 4;
         s[1][i] = (int16_t)(((cw[j] >> 12) & 0xfff) << 4) >> 4;
     }
@@ -3944,22 +3946,22 @@ static int _xsdr_rxlpf_capture(xsdr_dev_t *d, unsigned ch, int16_t s[2][RXLPF_WO
 }
 
 // Power in bin k (any sign)
-static double _rxlpf_bin(int16_t s[2][RXLPF_WORDS], int k)
+static double _lpf_bin(int16_t s[2][LPF_WORDS], int k)
 {
     double re = 0, im = 0;
-    for (unsigned n = 0; n < RXLPF_WORDS; n++) {
-        const double ang = -2 * M_PI * (double)k * n / RXLPF_WORDS;
+    for (unsigned n = 0; n < LPF_WORDS; n++) {
+        const double ang = -2 * M_PI * (double)k * n / LPF_WORDS;
         const double vi = s[0][n], vq = s[1][n];
         re += vi * cos(ang) - vq * sin(ang);
         im += vi * sin(ang) + vq * cos(ang);
     }
-    re /= RXLPF_WORDS;
-    im /= RXLPF_WORDS;
+    re /= LPF_WORDS;
+    im /= LPF_WORDS;
     return re * re + im * im;
 }
 
 // m (bins from the RX LO, either sign) as the ADC gives it: -bins_adc / 2 .. bins_adc / 2
-static int _rxlpf_alias(const struct rxlpf_ctx *c, int m)
+static int _lpf_alias(const struct lpf_ctx *c, int m)
 {
     const int n = (int)c->bins_adc;
     int a = m % n;
@@ -3971,35 +3973,46 @@ static int _rxlpf_alias(const struct rxlpf_ctx *c, int m)
 }
 
 // A frequency that can be read: its alias away from the DC of the ADC and from half the ADC rate
-static bool _rxlpf_usable(const struct rxlpf_ctx *c, int m)
+static bool _lpf_usable(const struct lpf_ctx *c, int m)
 {
-    const int a = abs(_rxlpf_alias(c, m));
+    const int a = abs(_lpf_alias(c, m));
     return (m != 0) && (a >= 2 || (a == 1 && abs(m) == 1)) && (a <= (int)(c->bins_adc * 7 / 16));
 }
 
-// The tone of the channel with the RX LO moved to where the tone is m bins from it (above for m > 0), brought to
-// RXLPF_BIN by the mixer (shift = true) or left where it is, which has to be inside the capture then
-static int _xsdr_rxlpf_tone(xsdr_dev_t *d, struct rxlpf_ctx *c, int m, bool shift, struct rxlpf_tone *t)
+// The test tone m bins from the LO (above for m > 0): RX - the RX LO moved, TX - the TXTSP mixer of the channel
+static int _xsdr_lpf_place(xsdr_dev_t *d, struct lpf_ctx *c, int m)
 {
     lms7002m_state_t *lms = &d->base.lmsstate;
-    int16_t s[2][RXLPF_WORDS];
-    const int a = _rxlpf_alias(c, m);
-    const int to = shift ? RXLPF_BIN : a;
+    if (!c->tx)
+        return lms7002m_sxx_tune(lms, SXX_RX, d->base.fref, (unsigned)lround(c->lo - m * c->bin), false);
+
+    int res = lms7002m_mac_set(lms, c->ch + 1);
+    return res ? res : lms7002m_xxtsp_test_shift(lms, LMS_TXTSP, (int32_t)llround(m * c->bin / c->fs_dac * 4294967296.0));
+}
+
+// The tone of the channel m bins from the LO (above for m > 0), brought to LPF_BIN by the mixer (shift = true) or left
+// where it is, which has to be inside the capture then
+static int _xsdr_lpf_tone(xsdr_dev_t *d, struct lpf_ctx *c, int m, bool shift, struct lpf_tone *t)
+{
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    int16_t s[2][LPF_WORDS];
+    const int a = _lpf_alias(c, m);
+    const int to = shift ? LPF_BIN : a;
     const int64_t fcw = (int64_t)c->sgn_nco * (to - a) * (int64_t)(4294967296.0 / c->bins_adc);
     double tot = 0;
     int res = 0;
 
-    res = res ? res : lms7002m_sxx_tune(lms, SXX_RX, d->base.fref, (unsigned)lround(c->lo - m * c->bin), false);
+    res = res ? res : _xsdr_lpf_place(d, c, m);
     res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
-    res = res ? res : lms7002m_rxtsp_test_shift(lms, (int32_t)fcw);
+    res = res ? res : lms7002m_xxtsp_test_shift(lms, LMS_RXTSP, (int32_t)fcw);
     res = res ? res : usleep(1500);
-    res = res ? res : _xsdr_rxlpf_capture(d, c->ch, s);
+    res = res ? res : _xsdr_lpf_capture(d, c->ch, s);
     if (res)
         return res;
 
     c->meas++;
     t->peak = 0;
-    for (unsigned n = 0; n < RXLPF_WORDS; n++) {
+    for (unsigned n = 0; n < LPF_WORDS; n++) {
         const int vi = s[0][n], vq = s[1][n];
         tot += (double)vi * vi + (double)vq * vq;
         if (abs(vi) > t->peak)
@@ -4007,41 +4020,67 @@ static int _xsdr_rxlpf_tone(xsdr_dev_t *d, struct rxlpf_ctx *c, int m, bool shif
         if (abs(vq) > t->peak)
             t->peak = abs(vq);
     }
-    tot /= RXLPF_WORDS;
+    tot /= LPF_WORDS;
 
-    const double tone = _rxlpf_bin(s, c->sgn_cap * to);
-    const double dc = _rxlpf_bin(s, c->sgn_cap * (to - a));
+    const double tone = _lpf_bin(s, c->sgn_cap * to);
+    const double dc = _lpf_bin(s, c->sgn_cap * (to - a));
     const double rest = tot - tone - dc;
     t->amp = sqrt(tone);
     t->sinad = 10 * log10(((tone > 1e-6) ? tone : 1e-6) / ((rest > 1e-3) ? rest : 1e-3));
     t->hd2 = 0;
     t->hd3 = 0;
     if (!shift && tone > 1) {
-        const double h2a = _rxlpf_bin(s, c->sgn_cap * 2 * to), h2b = _rxlpf_bin(s, -c->sgn_cap * 2 * to);
-        const double h3a = _rxlpf_bin(s, c->sgn_cap * 3 * to), h3b = _rxlpf_bin(s, -c->sgn_cap * 3 * to);
+        const double h2a = _lpf_bin(s, c->sgn_cap * 2 * to), h2b = _lpf_bin(s, -c->sgn_cap * 2 * to);
+        const double h3a = _lpf_bin(s, c->sgn_cap * 3 * to), h3b = _lpf_bin(s, -c->sgn_cap * 3 * to);
         t->hd2 = 10 * log10(((h2a > h2b ? h2a : h2b) + 1e-3) / tone);
         t->hd3 = 10 * log10(((h3a > h3b ? h3a : h3b) + 1e-3) / tone);
     }
-    USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", RXLPF_LOG_STEP, "RX filter %c: %+d bins (%+.3f MHz): %.1f LSB, SINAD %.0f dB, peak %d\n",
-                'A' + c->ch, m, m * c->bin / 1e6, t->amp, t->sinad, t->peak);
+    USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", LPF_LOG_STEP, "%s filter %c: %+d bins (%+.3f MHz): %.1f LSB, SINAD %.0f dB, peak %d\n",
+                c->tx ? "TX" : "RX", 'A' + c->ch, m, m * c->bin / 1e6, t->amp, t->sinad, t->peak);
     return 0;
 }
 
+// Which way the capture and the RX mixer count: the tone 2 bins above the LO as it comes, then moved 2 bins by the mixer
+static int _xsdr_lpf_signs(xsdr_dev_t *d, struct lpf_ctx *c)
+{
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    int16_t s[2][LPF_WORDS];
+    int res = 0;
+    res = res ? res : _xsdr_lpf_place(d, c, 2);
+    res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
+    res = res ? res : lms7002m_xxtsp_test_shift(lms, LMS_RXTSP, 0);
+    res = res ? res : usleep(1500);
+    res = res ? res : _xsdr_lpf_capture(d, c->ch, s);
+    const double up = res ? 0 : _lpf_bin(s, 2), down = res ? 0 : _lpf_bin(s, -2);
+    c->sgn_cap = (up >= down) ? 1 : -1;
+    res = res ? res : lms7002m_xxtsp_test_shift(lms, LMS_RXTSP, (int32_t)(2 * (int64_t)(4294967296.0 / c->bins_adc)));
+    res = res ? res : usleep(1500);
+    res = res ? res : _xsdr_lpf_capture(d, c->ch, s);
+    const double p4 = res ? 0 : _lpf_bin(s, c->sgn_cap * 4), p0 = res ? 0 : _lpf_bin(s, 0);
+    c->sgn_nco = (p4 >= p0) ? 1 : -1;
+    c->meas += 2;
+    USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", LPF_LOG_STEP, "%s filter: a tone above the LO is at %s bins (%.0f / %.0f), the mixer moves it %s (%.0f / %.0f)\n",
+                c->tx ? "TX" : "RX", c->sgn_cap > 0 ? "positive" : "negative", sqrt(up), sqrt(down), c->sgn_nco > 0 ? "up" : "down", sqrt(p4), sqrt(p0));
+    if (!res && (up + down < 9 || p4 + p0 < 9))
+        res = -ENOLINK;
+    return res;
+}
+
 // Level at +m (db[0]) and -m (db[1]) bins against ref (LSB), dB; NAN for a side that can't be read
-static int _xsdr_rxlpf_pair(xsdr_dev_t *d, struct rxlpf_ctx *c, int m, double ref, double db[2])
+static int _xsdr_lpf_pair(xsdr_dev_t *d, struct lpf_ctx *c, int m, double ref, double db[2])
 {
     bool any = false;
     for (unsigned side = 0; side < 2; side++) {
         const int ms = side ? -m : m;
-        struct rxlpf_tone t;
+        struct lpf_tone t;
         db[side] = NAN;
-        if (!_rxlpf_usable(c, ms) || (side && !c->both_sides))
+        if (!_lpf_usable(c, ms) || (side && !c->both_sides))
             continue;
 
-        int res = _xsdr_rxlpf_tone(d, c, ms, true, &t);
+        int res = _xsdr_lpf_tone(d, c, ms, true, &t);
         if (res)
             return res;
-        if (t.amp < 3 || t.sinad < RXLPF_SINAD_MIN - 12 || t.peak > 2040)
+        if (t.amp < 3 || t.sinad < LPF_SINAD_MIN - 12 || t.peak > 2040)
             return -ERANGE;
 
         db[side] = 20 * log10(t.amp / ((ref > 1) ? ref : 1));
@@ -4051,7 +4090,7 @@ static int _xsdr_rxlpf_pair(xsdr_dev_t *d, struct rxlpf_ctx *c, int m, double re
 }
 
 // Mean of the two sides of the RX LO (what can be read of them), each against base when that is given
-static double _rxlpf_sides(const double db[2], const double base[2])
+static double _lpf_sides(const double db[2], const double base[2])
 {
     double sum = 0;
     unsigned n = 0;
@@ -4065,7 +4104,7 @@ static double _rxlpf_sides(const double db[2], const double base[2])
 }
 
 // The two frequencies (bins) either side of f_hz that readings are taken at
-static void _rxlpf_around(const struct rxlpf_ctx *c, double f_hz, int m[2])
+static void _lpf_around(const struct lpf_ctx *c, double f_hz, int m[2])
 {
     const double x = f_hz / c->bin;
     int span = (int)lround(0.05 * x);
@@ -4080,29 +4119,29 @@ static void _rxlpf_around(const struct rxlpf_ctx *c, double f_hz, int m[2])
         m[0] = 1;
         m[1] = (m[1] > 2) ? m[1] : 2;
     }
-    while (m[0] > 1 && !(_rxlpf_usable(c, m[0]) || (c->both_sides && _rxlpf_usable(c, -m[0]))))
+    while (m[0] > 1 && !(_lpf_usable(c, m[0]) || (c->both_sides && _lpf_usable(c, -m[0]))))
         m[0]--;
-    while (!(_rxlpf_usable(c, m[1]) || (c->both_sides && _rxlpf_usable(c, -m[1]))))
+    while (!(_lpf_usable(c, m[1]) || (c->both_sides && _lpf_usable(c, -m[1]))))
         m[1]++;
 }
 
 // Response at f_hz (dB against ref, and against base[point][side] when given) and where it crosses `level` dB,
 // from the readings either side of f_hz; raw gets those readings
-static int _xsdr_rxlpf_corner(xsdr_dev_t *d, struct rxlpf_ctx *c, double f_hz, double ref, double level,
+static int _xsdr_lpf_corner(xsdr_dev_t *d, struct lpf_ctx *c, double f_hz, double ref, double level,
                               double base[2][2], double raw[2][2], double *at, double *cross_hz)
 {
     double db[2][2], v[2];
     int m[2];
     int res = 0;
 
-    _rxlpf_around(c, f_hz, m);
-    res = res ? res : _xsdr_rxlpf_pair(d, c, m[0], ref, db[0]);
-    res = res ? res : _xsdr_rxlpf_pair(d, c, m[1], ref, db[1]);
+    _lpf_around(c, f_hz, m);
+    res = res ? res : _xsdr_lpf_pair(d, c, m[0], ref, db[0]);
+    res = res ? res : _xsdr_lpf_pair(d, c, m[1], ref, db[1]);
     if (res)
         return res;
 
     for (unsigned p = 0; p < 2; p++) {
-        v[p] = _rxlpf_sides(db[p], base ? base[p] : NULL);
+        v[p] = _lpf_sides(db[p], base ? base[p] : NULL);
         if (isnan(v[p]))
             return -EINVAL;
         if (raw) {
@@ -4124,18 +4163,18 @@ static int _xsdr_rxlpf_corner(xsdr_dev_t *d, struct rxlpf_ctx *c, double f_hz, d
     return 0;
 }
 
-static int _xsdr_rxlpf_dc(xsdr_dev_t *d, struct rxlpf_ctx *c, unsigned dc)
+static int _xsdr_lpf_dc(xsdr_dev_t *d, struct lpf_ctx *c, unsigned dc)
 {
     lms7002m_state_t *lms = &d->base.lmsstate;
     int res = 0;
-    c->dc = (dc > RXLPF_DC_MAX) ? RXLPF_DC_MAX : (dc < RXLPF_DC_MIN) ? RXLPF_DC_MIN : dc;
+    c->dc = (dc > LPF_DC_MAX) ? LPF_DC_MAX : (dc < LPF_DC_MIN) ? LPF_DC_MIN : dc;
     res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
     res = res ? res : lms7002m_xxtsp_gen(lms, LMS_TXTSP, XXTSP_DC, (int16_t)c->dc, (int16_t)c->dc);
     return res;
 }
 
 // The TX of channel ch alone feeds the loopback
-static int _xsdr_rxlpf_source(xsdr_dev_t *d, struct rxlpf_ctx *c, unsigned ch)
+static int _xsdr_rxlpf_source(xsdr_dev_t *d, struct lpf_ctx *c, unsigned ch)
 {
     lms7002m_state_t *lms = &d->base.lmsstate;
     int res = 0;
@@ -4162,31 +4201,31 @@ static int _xsdr_rxlpf_source(xsdr_dev_t *d, struct rxlpf_ctx *c, unsigned ch)
         res = res ? res : lms7002m_mac_set(lms, LMS7_CH_AB);
         res = res ? res : lms7002m_trf_pad_raw(lms, 3, 0, 31);
     }
-    res = res ? res : _xsdr_rxal_gain(d, &c->al, 1, RXLPF_PGA);
-    res = res ? res : _xsdr_rxlpf_dc(d, c, 0x2000);
+    res = res ? res : _xsdr_rxal_gain(d, &c->al, 1, LPF_PGA);
+    res = res ? res : _xsdr_lpf_dc(d, c, 0x2000);
     res = res ? res : usleep(5000);
     return res;
 }
 
 // The reference: the tone at m_ref with the mixer at 0, at a level away from the noise, the ADC limits and where
 // the chain bends. Gives the tone as it is when it returns
-static int _xsdr_rxlpf_level(xsdr_dev_t *d, struct rxlpf_ctx *c, int m_ref, struct rxlpf_tone *t)
+static int _xsdr_lpf_level(xsdr_dev_t *d, struct lpf_ctx *c, int m_ref, struct lpf_tone *t)
 {
-    double target = RXLPF_AMP_TARGET, dc_prev = 0, a_prev = 0, hd3_prev = 0;
+    double target = LPF_AMP_TARGET, dc_prev = 0, a_prev = 0, hd3_prev = 0;
     int res = 0;
 
     for (unsigned it = 0; it < 10; it++) {
-        res = _xsdr_rxlpf_tone(d, c, m_ref, false, t);
+        res = _xsdr_lpf_tone(d, c, m_ref, false, t);
         if (res)
             return res;
 
         const double a = t->amp;
-        const bool clip = (t->peak > RXLPF_PEAK_MAX);
+        const bool clip = (t->peak > LPF_PEAK_MAX);
         if (!clip && fabs(20 * log10(target / ((a > 1) ? a : 1))) <= 1.0) {
             // Where the chain bends the third harmonic shows before the level does: 6 dB down and again. A third
             // harmonic that doesn't go down with the level isn't from the chain (at a low LO it is the third
             // harmonics of the two LO meeting in the mixer), and the level stays
-            if (t->hd3 <= RXLPF_HD3_MAX || target <= 2 * RXLPF_AMP_MIN || (hd3_prev < 0 && t->hd3 > hd3_prev - 6))
+            if (t->hd3 <= LPF_HD3_MAX || target <= 2 * LPF_AMP_MIN || (hd3_prev < 0 && t->hd3 > hd3_prev - 6))
                 return 0;
             hd3_prev = t->hd3;
             target /= 2;
@@ -4201,13 +4240,14 @@ static int _xsdr_rxlpf_level(xsdr_dev_t *d, struct rxlpf_ctx *c, int m_ref, stru
         dc_prev = clip ? 0 : c->dc;
         a_prev = a;
 
-        // The loopback amplifier for what the code can't do
+        // The loopback amplifier for what the code can't do (RX: the TX filter is read without it)
+        const unsigned nloopb = c->tx ? 1 : SIZEOF_ARRAY(s_rxal_loopb);
         unsigned loopb = c->al.loopb;
-        if (dc > RXLPF_DC_MAX && loopb > 0) {
+        if (dc > LPF_DC_MAX && loopb > 0) {
             loopb--;
             dc = c->dc * target / ((a > 1) ? a : 1) * pow(10, (s_rxal_loopb[loopb + 1] - s_rxal_loopb[loopb]) / 200.0);
             dc_prev = 0;
-        } else if (dc < RXLPF_DC_MIN && loopb + 1 < SIZEOF_ARRAY(s_rxal_loopb)) {
+        } else if (dc < LPF_DC_MIN && loopb + 1 < nloopb) {
             loopb++;
             dc = c->dc * target / ((a > 1) ? a : 1) * pow(10, (s_rxal_loopb[loopb - 1] - s_rxal_loopb[loopb]) / 200.0);
             dc_prev = 0;
@@ -4215,41 +4255,41 @@ static int _xsdr_rxlpf_level(xsdr_dev_t *d, struct rxlpf_ctx *c, int m_ref, stru
         // And the PGA when the loopback gives too little at its highest (it depends on the LO frequency), or too
         // much at its lowest
         unsigned pga = c->al.pga;
-        if (dc > RXLPF_DC_MAX && loopb == 0 && c->al.loopb == 0 && c->dc >= RXLPF_DC_MAX && pga < RXLPF_PGA_MAX && !clip) {
+        if (dc > LPF_DC_MAX && loopb == 0 && c->al.loopb == 0 && c->dc >= LPF_DC_MAX && pga < LPF_PGA_MAX && !clip) {
             const long up = lround(20 * log10(target / ((a > 0.5) ? a : 0.5)));
-            pga = (pga + up > RXLPF_PGA_MAX) ? RXLPF_PGA_MAX : pga + (unsigned)((up < 1) ? 1 : up);
-            dc = RXLPF_DC_MAX;
+            pga = (pga + up > LPF_PGA_MAX) ? LPF_PGA_MAX : pga + (unsigned)((up < 1) ? 1 : up);
+            dc = LPF_DC_MAX;
             dc_prev = 0;
-        } else if (dc < RXLPF_DC_MIN && loopb == c->al.loopb && c->dc <= RXLPF_DC_MIN && pga > 0) {
+        } else if (dc < LPF_DC_MIN && loopb == c->al.loopb && c->dc <= LPF_DC_MIN && pga > 0) {
             pga = (pga > 6) ? pga - 6 : 0;
             dc_prev = 0;
         }
-        dc = (dc > RXLPF_DC_MAX) ? RXLPF_DC_MAX : (dc < RXLPF_DC_MIN) ? RXLPF_DC_MIN : dc;
+        dc = (dc > LPF_DC_MAX) ? LPF_DC_MAX : (dc < LPF_DC_MIN) ? LPF_DC_MIN : dc;
         if (loopb == c->al.loopb && pga == c->al.pga && (unsigned)lround(dc) == c->dc)
-            return (a >= RXLPF_AMP_MIN && !clip) ? 0 : clip ? -ERANGE : -ENOLINK;   // all there is
+            return (a >= LPF_AMP_MIN && !clip) ? 0 : clip ? -ERANGE : -ENOLINK;   // all there is
 
         res = res ? res : _xsdr_rxal_gain(d, &c->al, loopb, pga);
-        res = res ? res : _xsdr_rxlpf_dc(d, c, (unsigned)lround(dc));
+        res = res ? res : _xsdr_lpf_dc(d, c, (unsigned)lround(dc));
         res = res ? res : usleep(2000);
         if (res)
             return res;
     }
-    return _xsdr_rxlpf_tone(d, c, m_ref, false, t);
+    return _xsdr_lpf_tone(d, c, m_ref, false, t);
 }
 
 // The reference again after a change that moves the level by little: the full search only when it is needed
-static int _xsdr_rxlpf_ref(xsdr_dev_t *d, struct rxlpf_ctx *c, int m_ref, struct rxlpf_tone *t)
+static int _xsdr_lpf_ref(xsdr_dev_t *d, struct lpf_ctx *c, int m_ref, struct lpf_tone *t)
 {
-    int res = _xsdr_rxlpf_tone(d, c, m_ref, false, t);
+    int res = _xsdr_lpf_tone(d, c, m_ref, false, t);
     if (res)
         return res;
-    if (t->amp >= RXLPF_AMP_TARGET / 2 && t->amp <= RXLPF_AMP_TARGET * 3 / 2 && t->peak <= RXLPF_PEAK_MAX && t->hd3 <= RXLPF_HD3_MAX)
+    if (t->amp >= LPF_AMP_TARGET / 2 && t->amp <= LPF_AMP_TARGET * 3 / 2 && t->peak <= LPF_PEAK_MAX && t->hd3 <= LPF_HD3_MAX)
         return 0;
-    return _xsdr_rxlpf_level(d, c, m_ref, t);
+    return _xsdr_lpf_level(d, c, m_ref, t);
 }
 
 // TIA gain step of the channel with the feedback given
-static int _xsdr_rxlpf_tia(xsdr_dev_t *d, struct rxlpf_ctx *c, int gainx10, struct lms7002m_tia_comp comp)
+static int _xsdr_rxlpf_tia(xsdr_dev_t *d, struct lpf_ctx *c, int gainx10, struct lms7002m_tia_comp comp)
 {
     lms7002m_state_t *lms = &d->base.lmsstate;
     int res = 0;
@@ -4265,22 +4305,24 @@ static const char* _rxlpf_path_name(unsigned path)
 }
 
 // The rounds of one setting (a capacitor code) towards 3 dB down: what was tried, and the best of it
-struct rxlpf_try {
-    long code[RXLPF_ROUNDS];
-    double at[RXLPF_ROUNDS];
+struct lpf_try {
+    long code[LPF_ROUNDS];
+    double at[LPF_ROUNDS];
     unsigned n;
     long best;
     double best_at;
+    int dir;                   // +1: a higher code is a higher corner (a resistor), -1: a lower one (a capacitor)
 };
 
-static void _rxlpf_try_init(struct rxlpf_try *tr)
+static void _lpf_try_init(struct lpf_try *tr)
 {
     tr->n = 0;
     tr->best = 0;
     tr->best_at = 100;
+    tr->dir = -1;
 }
 
-static bool _rxlpf_try_seen(const struct rxlpf_try *tr, long code)
+static bool _lpf_try_seen(const struct lpf_try *tr, long code)
 {
     for (unsigned i = 0; i < tr->n; i++) {
         if (tr->code[i] == code)
@@ -4291,16 +4333,16 @@ static bool _rxlpf_try_seen(const struct rxlpf_try *tr, long code)
 
 // Notes the reading `at` (dB) for `code`; gives the code to try next: by_model the first time, then where the line
 // through the last two readings crosses -3 dB
-static long _rxlpf_try_next(struct rxlpf_try *tr, long code, double at, long by_model)
+static long _lpf_try_next(struct lpf_try *tr, long code, double at, long by_model)
 {
     long next = by_model;
     if (tr->n > 0 && tr->code[tr->n - 1] != code && fabs(at - tr->at[tr->n - 1]) > 0.02) {
         const double slope = (at - tr->at[tr->n - 1]) / (double)(code - tr->code[tr->n - 1]);
         // More capacitance is a lower corner: a slope the other way is noise
-        if (slope < 0)
+        if (slope * tr->dir > 0)
             next = code + lround((-3 - at) / slope);
     }
-    if (tr->n < RXLPF_ROUNDS) {
+    if (tr->n < LPF_ROUNDS) {
         tr->code[tr->n] = code;
         tr->at[tr->n] = at;
         tr->n++;
@@ -4312,20 +4354,135 @@ static long _rxlpf_try_next(struct rxlpf_try *tr, long code, double at, long by_
     return next;
 }
 
+// What is in test under the corner fc and at it against the reference tone t: dB at 1/4, 1/2, 3/4 of fc and at fc
+// (shape[]). Then the corner once more with the test signal lower: what the level does to the result
+static int _xsdr_lpf_check(xsdr_dev_t *d, struct lpf_ctx *c, int m_ref, double fc, const struct lpf_tone *t,
+                           double shape[4], double *lin, double *lin_step)
+{
+    struct lpf_tone tl;
+    double at = 0;
+    int res = 0;
+    for (unsigned i = 0; i < 3 && !res; i++) {
+        double db[2];
+        int m = (int)lround(fc * (i + 1) / 4 / c->bin);
+        m = (m < 1) ? 1 : m;
+        while (!(_lpf_usable(c, m) || (c->both_sides && _lpf_usable(c, -m))))
+            m++;
+        res = _xsdr_lpf_pair(d, c, m, t->amp, db);
+        shape[i] = _lpf_sides(db, NULL);
+    }
+    res = res ? res : _xsdr_lpf_corner(d, c, fc, t->amp, -3, NULL, NULL, &shape[3], NULL);
+
+    const unsigned dc = c->dc;
+    res = res ? res : _xsdr_lpf_dc(d, c, dc / 2);
+    res = res ? res : usleep(2000);
+    res = res ? res : _xsdr_lpf_tone(d, c, m_ref, false, &tl);
+    res = res ? res : _xsdr_lpf_corner(d, c, fc, tl.amp, -3, NULL, NULL, &at, NULL);
+    *lin = at - shape[3];
+    *lin_step = 20 * log10(((t->amp > 1) ? t->amp : 1) / ((tl.amp > 1) ? tl.amp : 1));
+    return res;
+}
+
+// The filter in test of the channel (RX: its ladder, TX: its TBB filter) with p
+static int _xsdr_lpf_write(xsdr_dev_t *d, struct lpf_ctx *c, const lms7002m_lpf_params_t *p)
+{
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    int res = lms7002m_mac_set(lms, c->ch + 1);
+    return res ? res : c->tx ? lms7002m_tbb_lpf_raw(lms, *p) : lms7002m_rbb_lpf_raw(lms, *p);
+}
+
+// A code of a filter in p that its corner goes with: as (code + k0) ^ dir
+struct lpf_knob {
+    unsigned *code;
+    unsigned min, max;
+    double k0;
+    int dir;
+};
+
+// The knob towards 3 dB down at f_hz (readings against base, ref the level at the reference frequency): from how the
+// corner goes with it, then from the last two readings. What it can't reach is left to the resistor code p->r,
+// stepped by rstep (0 .. rmax) the way that is needed, which starts the rounds again; with rstep 0 there is none.
+// *at: where it ended, dB; *at_end: nothing left to turn and still away from 3 dB down; *ok goes false when it ended
+// more than 0.35 dB away
+static int _xsdr_lpf_search(xsdr_dev_t *d, struct lpf_ctx *c, lms7002m_lpf_params_t *p, const struct lpf_knob *k,
+                            unsigned rstep, unsigned rmax, double f_hz, double ref, double base[2][2],
+                            double *at, bool *at_end, bool *ok)
+{
+    struct lpf_try tr;
+    double cross = 0;
+    bool read = false;
+    int res = 0;
+    unsigned *code = k->code;
+
+    _lpf_try_init(&tr);
+    tr.dir = k->dir;
+    // A step of the resistors starts the rounds again: there are 16 of them at most
+    for (unsigned it = 0; it < LPF_ROUNDS && !res; it++) {
+        res = _xsdr_lpf_corner(d, c, f_hz, ref, -3, base, NULL, at, &cross);
+        if (res)
+            break;
+
+        const double ratio = (k->dir < 0) ? cross / f_hz : f_hz / cross;
+        const long cnew = lround(((double)*code + k->k0) * ratio - k->k0);
+        const long cnext = _lpf_try_next(&tr, (long)*code, *at, cnew);
+        USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", LPF_LOG_STEP, "%s filter %c: R %u C %u: %.2f dB at %.3f MHz, 3 dB down at %.3f MHz, next %ld\n",
+                    c->tx ? "TX" : "RX", 'A' + c->ch, p->r, p->c, *at, f_hz / 1e6, cross / 1e6, cnext);
+        read = true;
+        if (fabs(*at + 3) <= 0.15)
+            break;
+        if (cnext < (long)k->min || cnext > (long)k->max) {
+            // Past the end that widens: the resistors (a higher R_CTL is a wider ladder)
+            const bool low = cnext < (long)k->min, wider = (low == (k->dir < 0));
+            const bool k_end = (*code == (low ? k->min : k->max));
+            const int rr = (int)p->r + (wider ? (int)rstep : -(int)rstep);
+            if (k_end && (rstep == 0 || rr < 0 || rr > (int)rmax)) {
+                *at_end = true;         // nothing left to turn
+                break;
+            }
+            if (k_end) {
+                p->r = (unsigned)rr;
+                _lpf_try_init(&tr);
+                tr.dir = k->dir;
+                read = false;
+                it = 0;
+            }
+            *code = low ? k->min : k->max;
+        } else if (_lpf_try_seen(&tr, cnext)) {
+            break;          // between two codes: the better one stays
+        } else {
+            *code = (unsigned)cnext;
+        }
+        res = _xsdr_lpf_write(d, c, p);
+    }
+    if (!res && read && !*at_end) {
+        if ((long)*code != tr.best) {
+            *code = (unsigned)tr.best;
+            res = _xsdr_lpf_write(d, c, p);
+        }
+        *at = tr.best_at;
+    } else if (!res && !read) {
+        // The rounds ended on a step of the resistors: what that one gives
+        res = _xsdr_lpf_corner(d, c, f_hz, ref, -3, base, NULL, at, NULL);
+    }
+    if (!res && !*at_end && fabs(*at + 3) > 0.35)
+        *ok = false;
+    return res;
+}
+
 // The filter of channel c->ch, which is in the loopback mode with its TX feeding it. With tune: the level at the
 // corner as the filter is set, and unless check_only the search, which leaves its result in r->set. Without: what
 // the chain does with r->set. like: a set whose TIA compensation is taken (the other channel's), or NULL
-static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, bool tune, bool check_only, struct rxlpf_res *r,
+static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct lpf_ctx *c, int tia_use, bool tune, bool check_only, struct rxlpf_res *r,
                                const struct lms7002_rx_lpf *like)
 {
     lldev_t dev = d->base.lmsstate.dev;
     lms7002m_state_t *lms = &d->base.lmsstate;
     struct lms7002m_tia_comp wide;
-    struct rxlpf_tone t;
+    struct lpf_tone t;
     const char chn = 'A' + c->ch;
     const unsigned bw = r->set.bw, path = r->set.path;
     const double fc = LMS7002_RX_LPF_CORNER(bw);
-    double at = 0, cross = 0;
+    double at = 0;
     int res = 0;
 
     // The reference frequency: low against the corner, and a bin or more from the DC of the ADC
@@ -4337,9 +4494,9 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
     res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
     res = res ? res : lms7002m_rx_lpf_write(&d->base, &r->set, false);
     res = res ? res : lms7002m_rfe_gain(lms, RFE_GAIN_TIA, tia_use, NULL);
-    res = res ? res : _xsdr_rxlpf_level(d, c, m_ref, &t);
+    res = res ? res : _xsdr_lpf_level(d, c, m_ref, &t);
     if (tune) {
-        res = res ? res : _xsdr_rxlpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &r->before, NULL);
+        res = res ? res : _xsdr_lpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &r->before, NULL);
     }
 
     if (!res && tune && !check_only) {
@@ -4352,68 +4509,16 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
         lms7002m_rfe_tia_comp_def(0, tia_use, &wide);
         res = res ? res : _xsdr_rxlpf_tia(d, c, tia_use, wide);
         res = res ? res : lms7002m_rbb_path(lms, RBB_BYP, RBB_MODE_NORMAL);
-        res = res ? res : _xsdr_rxlpf_ref(d, c, m_ref, &t);
-        res = res ? res : _xsdr_rxlpf_corner(d, c, bw, t.amp, -3, NULL, base, &at, NULL);
+        res = res ? res : _xsdr_lpf_ref(d, c, m_ref, &t);
+        res = res ? res : _xsdr_lpf_corner(d, c, bw, t.amp, -3, NULL, base, &at, NULL);
         res = res ? res : lms7002m_rbb_path(lms, (lms7002m_rbb_path_t)path, RBB_MODE_NORMAL);
-        res = res ? res : _xsdr_rxlpf_ref(d, c, m_ref, &t);
+        res = res ? res : _xsdr_lpf_ref(d, c, m_ref, &t);
 
-        struct rxlpf_try tr;
-        bool read = false;
-        _rxlpf_try_init(&tr);
-        // A step of the resistors starts the rounds again: there are 16 of them at most
-        for (unsigned it = 0; it < RXLPF_ROUNDS && !res; it++) {
-            res = _xsdr_rxlpf_corner(d, c, bw, t.amp, -3, base, NULL, &at, &cross);
-            if (res)
-                break;
-
-            // The corner goes as 1 / (C + c0); what C can't reach is left to the resistors
-            const long cnew = lround(((double)r->set.lad.c + c0) * cross / bw - c0);
-            const long cnext = _rxlpf_try_next(&tr, (long)r->set.lad.c, at, cnew);
-            USDR_LL_LOG(dev, "XDEV", RXLPF_LOG_STEP, "RX filter %c: ladder R %u C %u: %.2f dB at %.3f MHz, 3 dB down at %.3f MHz, next C %ld\n",
-                        chn, r->set.lad.r, r->set.lad.c, at, bw / 1e6, cross / 1e6, cnext);
-            read = true;
-            r->lad_at = at;
-            if (fabs(at + 3) <= 0.15)
-                break;
-            if (cnext < 0 || cnext > (long)cmax) {
-                const bool at_end = (cnext < 0) ? (r->set.lad.c == 0) : (r->set.lad.c == cmax);
-                const int rr = (int)r->set.lad.r + ((cnext < 0) ? (int)rstep : -(int)rstep);
-                if (at_end && (rr < 0 || rr > 31)) {
-                    r->lad_end = true;      // nothing left to turn
-                    break;
-                }
-                if (at_end) {
-                    r->set.lad.r = (unsigned)rr;
-                    _rxlpf_try_init(&tr);
-                    read = false;
-                    it = 0;
-                }
-                r->set.lad.c = (cnext < 0) ? 0 : cmax;
-            } else if (_rxlpf_try_seen(&tr, cnext)) {
-                break;          // between two codes: the better one stays
-            } else {
-                r->set.lad.c = (unsigned)cnext;
-            }
-            res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
-            res = res ? res : lms7002m_rbb_lpf_raw(lms, r->set.lad);
-        }
-        if (!res && read && !r->lad_end) {
-            if ((long)r->set.lad.c != tr.best) {
-                r->set.lad.c = (unsigned)tr.best;
-                res = res ? res : lms7002m_mac_set(lms, c->ch + 1);
-                res = res ? res : lms7002m_rbb_lpf_raw(lms, r->set.lad);
-            }
-            r->lad_at = tr.best_at;
-            if (fabs(tr.best_at + 3) > 0.35)
-                r->ok = false;
-        } else if (!res && !read) {
-            // The rounds ended on a step of the resistors: what that one gives
-            res = _xsdr_rxlpf_corner(d, c, bw, t.amp, -3, base, NULL, &r->lad_at, NULL);
-            if (fabs(r->lad_at + 3) > 0.35)
-                r->ok = false;
-        }
+        const struct lpf_knob knob = { &r->set.lad.c, 0, cmax, c0, -1 };
+        res = res ? res : _xsdr_lpf_search(d, c, &r->set.lad, &knob, rstep, 31, bw, t.amp, base, &r->lad_at, &r->lad_end, &r->ok);
 
         // 2. The TIA pole of every gain step: the whole chain 3 dB down at the corner. The step in use comes last
+        struct lpf_try tr;
         for (unsigned gi = 0; gi < 3 && !res; gi++) {
             unsigned g = gi;
             for (unsigned k = 0; k < 3; k++) {
@@ -4427,8 +4532,8 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
             // What the chain does at the corner with the TIA at its widest, and the pole that adds up to 3 dB with it
             lms7002m_rfe_tia_comp_def(0, gain, &wide);
             res = res ? res : _xsdr_rxlpf_tia(d, c, gain, wide);
-            res = res ? res : _xsdr_rxlpf_level(d, c, m_ref, &t);
-            res = res ? res : _xsdr_rxlpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &lad, NULL);
+            res = res ? res : _xsdr_lpf_level(d, c, m_ref, &t);
+            res = res ? res : _xsdr_lpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &lad, NULL);
             if (res)
                 break;
             if (lad + 3 < 0.2) {
@@ -4436,7 +4541,7 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
                 r->set.tia[g] = wide;
                 r->widest[g] = true;
                 r->widest_at[g] = lad;
-                USDR_LL_LOG(dev, "XDEV", RXLPF_LOG_STEP, "RX filter %c: TIA %d dB: %.2f dB at the corner with the TIA at its widest\n", chn, gain / 10, lad);
+                USDR_LL_LOG(dev, "XDEV", LPF_LOG_STEP, "RX filter %c: TIA %d dB: %.2f dB at the corner with the TIA at its widest\n", chn, gain / 10, lad);
                 continue;
             }
             want = sqrt(pow(10, (lad + 3) / 10) - 1);     // corner / pole
@@ -4450,11 +4555,11 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
             }
             res = _xsdr_rxlpf_tia(d, c, gain, r->set.tia[g]);
 
-            _rxlpf_try_init(&tr);
-            for (unsigned it = 0; it < RXLPF_ROUNDS && !res; it++) {
+            _lpf_try_init(&tr);
+            for (unsigned it = 0; it < LPF_ROUNDS && !res; it++) {
                 res = res ? res : usleep(1000);
-                res = res ? res : _xsdr_rxlpf_tone(d, c, m_ref, false, &t);
-                res = res ? res : _xsdr_rxlpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &at, NULL);
+                res = res ? res : _xsdr_lpf_tone(d, c, m_ref, false, &t);
+                res = res ? res : _xsdr_lpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &at, NULL);
                 if (res)
                     break;
 
@@ -4462,11 +4567,11 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
                 const double a = lad - at;
                 const double have = sqrt(pow(10, ((a > 0.05) ? a : 0.05) / 10) - 1);
                 long cfb = lround(((double)r->set.tia[g].cfb + t0) * want / have - t0);
-                cfb = _rxlpf_try_next(&tr, (long)r->set.tia[g].cfb, at, cfb);
+                cfb = _lpf_try_next(&tr, (long)r->set.tia[g].cfb, at, cfb);
                 cfb = (cfb < 1) ? 1 : (cfb > 4095) ? 4095 : cfb;
-                USDR_LL_LOG(dev, "XDEV", RXLPF_LOG_STEP, "RX filter %c: TIA %d dB CFB %u: %.2f dB at the corner (%.2f with the TIA at its widest), next CFB %ld\n",
+                USDR_LL_LOG(dev, "XDEV", LPF_LOG_STEP, "RX filter %c: TIA %d dB CFB %u: %.2f dB at the corner (%.2f with the TIA at its widest), next CFB %ld\n",
                             chn, gain / 10, r->set.tia[g].cfb, at, lad, cfb);
-                if (fabs(at + 3) <= 0.1 || _rxlpf_try_seen(&tr, cfb))
+                if (fabs(at + 3) <= 0.1 || _lpf_try_seen(&tr, cfb))
                     break;
                 r->set.tia[g].cfb = (uint16_t)cfb;
                 res = _xsdr_rxlpf_tia(d, c, gain, r->set.tia[g]);
@@ -4484,28 +4589,9 @@ static int _xsdr_rxlpf_channel(xsdr_dev_t *d, struct rxlpf_ctx *c, int tia_use, 
 
     // What the chain does now, at the TIA gain in use: under the corner and at it
     if (!res && !tune) {
-        double db[2];
-        const double ref = t.amp;
         r->hd2 = t.hd2;
         r->hd3 = t.hd3;
-        for (unsigned i = 0; i < 3 && !res; i++) {
-            int m = (int)lround(fc * (i + 1) / 4 / c->bin);
-            m = (m < 1) ? 1 : m;
-            while (!(_rxlpf_usable(c, m) || (c->both_sides && _rxlpf_usable(c, -m))))
-                m++;
-            res = _xsdr_rxlpf_pair(d, c, m, ref, db);
-            r->shape[i] = _rxlpf_sides(db, NULL);
-        }
-        res = res ? res : _xsdr_rxlpf_corner(d, c, fc, ref, -3, NULL, NULL, &r->shape[3], NULL);
-
-        // The same corner reading with the test signal lower: what the level does to the result
-        const unsigned dc = c->dc;
-        res = res ? res : _xsdr_rxlpf_dc(d, c, dc / 2);
-        res = res ? res : usleep(2000);
-        res = res ? res : _xsdr_rxlpf_tone(d, c, m_ref, false, &t);
-        res = res ? res : _xsdr_rxlpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &at, NULL);
-        r->lin = at - r->shape[3];
-        r->lin_step = 20 * log10(((ref > 1) ? ref : 1) / ((t.amp > 1) ? t.amp : 1));
+        res = _xsdr_lpf_check(d, c, m_ref, fc, &t, r->shape, &r->lin, &r->lin_step);
     }
     return res;
 }
@@ -4514,7 +4600,7 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
 {
     lldev_t dev = d->base.lmsstate.dev;
     lms7002m_state_t *lms = &d->base.lmsstate;
-    struct rxlpf_ctx c;
+    struct lpf_ctx c;
     struct rxlpf_res r[2];
     int res = 0, res2;
     const uint64_t ts0 = clock_get_time();
@@ -4530,7 +4616,7 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
     const unsigned first = (chmask & 1) ? 0 : 1;
     memset(&c, 0, sizeof(c));
     memset(r, 0, sizeof(r));
-    c.bins_adc = RXLPF_WORDS * d->base.rxtsp_div;
+    c.bins_adc = LPF_WORDS * d->base.rxtsp_div;
     c.bin = fs_adc / c.bins_adc;
     c.sgn_cap = 1;
     c.sgn_nco = 1;
@@ -4607,28 +4693,8 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
         res = res ? res : lms7002m_rfe_gain(lms, RFE_GAIN_TIA, tia_use[ch], NULL);
         res = res ? res : _xsdr_rxlpf_source(d, &c, ch);
 
-        // Which way the capture and the mixer count: the tone 2 bins above the RX LO as it is, then moved 2 bins
-        // by the mixer
-        if (!res && ch == first) {
-            int16_t s[2][RXLPF_WORDS];
-            res = res ? res : lms7002m_sxx_tune(lms, SXX_RX, d->base.fref, (unsigned)lround(c.lo - 2 * c.bin), false);
-            res = res ? res : lms7002m_mac_set(lms, ch + 1);
-            res = res ? res : lms7002m_rxtsp_test_shift(lms, 0);
-            res = res ? res : usleep(1500);
-            res = res ? res : _xsdr_rxlpf_capture(d, ch, s);
-            const double up = res ? 0 : _rxlpf_bin(s, 2), down = res ? 0 : _rxlpf_bin(s, -2);
-            c.sgn_cap = (up >= down) ? 1 : -1;
-            res = res ? res : lms7002m_rxtsp_test_shift(lms, (int32_t)(2 * (int64_t)(4294967296.0 / c.bins_adc)));
-            res = res ? res : usleep(1500);
-            res = res ? res : _xsdr_rxlpf_capture(d, ch, s);
-            const double p4 = res ? 0 : _rxlpf_bin(s, c.sgn_cap * 4), p0 = res ? 0 : _rxlpf_bin(s, 0);
-            c.sgn_nco = (p4 >= p0) ? 1 : -1;
-            c.meas += 2;
-            USDR_LL_LOG(dev, "XDEV", RXLPF_LOG_STEP, "RX filter: a tone above the RX LO is at %s bins (%.0f / %.0f), the mixer moves it %s (%.0f / %.0f)\n",
-                        c.sgn_cap > 0 ? "positive" : "negative", sqrt(up), sqrt(down), c.sgn_nco > 0 ? "up" : "down", sqrt(p4), sqrt(p0));
-            if (!res && (up + down < 9 || p4 + p0 < 9))
-                res = -ENOLINK;
-        }
+        if (!res && ch == first)
+            res = _xsdr_lpf_signs(d, &c);
 
         // The second channel of a pair takes the TIA compensation of the first
         const bool pair = (chmask == 3 && ch == 1 && r[0].set.bw == r[1].set.bw && r[0].set.path == r[1].set.path);
@@ -4700,7 +4766,7 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
     res2 = lms7002m_rx_dc_calibrate(&d->base);
     res = res ? res : res2;
 
-    const double secs = (double)(clock_get_time() - ts0) / RXLPF_CLOCK_HZ;
+    const double secs = (double)(clock_get_time() - ts0) / LPF_CLOCK_HZ;
     if (res) {
         USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "RX filter calibration failed: %d%s (%u captures, %.1f s)\n", res,
                     res == -ENOLINK ? ": no test tone through the loopback" : res == -ERANGE ? ": a reading out of the range of the ADC or lost in the noise" : "",

@@ -1552,21 +1552,23 @@ int lms7002m_xxtsp_bypass(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, bool bypass
     return lms7002m_spi_post(m, regs, j);
 }
 
-int lms7002m_rxtsp_test_shift(lms7002m_state_t* m, int32_t fcw)
+int lms7002m_xxtsp_test_shift(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t fcw)
 {
     if (_lms7002m_is_none(m))
         return -EINVAL;
 
     // The mixer stays in the path at fcw 0 as well, so that every reading goes the same way
-    const uint16_t byp = RXTSP_0X040C_AGC_BYP_MSK | RXTSP_0X040C_GFIR3_BYP_MSK | RXTSP_0X040C_GFIR2_BYP_MSK |
-                         RXTSP_0X040C_GFIR1_BYP_MSK | RXTSP_0X040C_DC_BYP_MSK | RXTSP_0X040C_GC_BYP_MSK |
-                         RXTSP_0X040C_PH_BYP_MSK;
+    const uint16_t byp = (tsp == LMS_RXTSP) ?
+        (RXTSP_0X040C_AGC_BYP_MSK | RXTSP_0X040C_GFIR3_BYP_MSK | RXTSP_0X040C_GFIR2_BYP_MSK | RXTSP_0X040C_GFIR1_BYP_MSK |
+         RXTSP_0X040C_DC_BYP_MSK | RXTSP_0X040C_GC_BYP_MSK | RXTSP_0X040C_PH_BYP_MSK | ((fcw < 0) ? RXTSP_0X040C_CMIX_SC_MSK : 0)) :
+        (TXTSP_0X0208_ISINC_BYP_MSK | TXTSP_0X0208_GFIR3_BYP_MSK | TXTSP_0X0208_GFIR2_BYP_MSK | TXTSP_0X0208_GFIR1_BYP_MSK |
+         TXTSP_0X0208_DC_BYP_MSK | TXTSP_0X0208_GC_BYP_MSK | TXTSP_0X0208_PH_BYP_MSK | ((fcw < 0) ? TXTSP_0X0208_CMIX_SC_MSK : 0));
     const uint32_t afcw = (fcw < 0) ? (uint32_t)(-(int64_t)fcw) : (uint32_t)fcw;
     uint32_t regs[] = {
-        MAKE_LMS7002M_RXNCO_0x0442(afcw >> 16),
-        MAKE_LMS7002M_RXNCO_0x0443(afcw),
-        MAKE_LMS7002M_RXNCO_0x0440(1, 0, RXNCO_0X0440_MODE_FCW),
-        MAKE_LMS7002M_REG_WR(RXTSP_0x040C, byp | ((fcw < 0) ? RXTSP_0X040C_CMIX_SC_MSK : 0)),
+        (tsp == LMS_RXTSP) ? MAKE_LMS7002M_RXNCO_0x0442(afcw >> 16) : MAKE_LMS7002M_TXNCO_0x0242(afcw >> 16),
+        (tsp == LMS_RXTSP) ? MAKE_LMS7002M_RXNCO_0x0443(afcw) : MAKE_LMS7002M_TXNCO_0x0243(afcw),
+        (tsp == LMS_RXTSP) ? MAKE_LMS7002M_RXNCO_0x0440(1, 0, RXNCO_0X0440_MODE_FCW) : MAKE_LMS7002M_TXNCO_0x0240(1, 0, TXNCO_0X0240_MODE_FCW),
+        MAKE_LMS7002M_REG_WR((tsp == LMS_RXTSP) ? RXTSP_0x040C : TXTSP_0x0208, byp),
     };
     return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
 }
