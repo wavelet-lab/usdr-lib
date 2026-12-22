@@ -64,6 +64,7 @@ struct lms7002m_state {
     struct lms7002m_rbb_cfg rbb[2];
     struct lms7002m_trf_cfg trf[2];
     struct lms7002m_tbb_cfg tbb[2];
+    bool rxen[2], txen[2];                   // AFE: ADC / DAC of the channel on, lms7002m_afe_enable()
     bool tx_analog_off[2];                   // lms7002m_tx_analog_en(false): EN_G_TBB and EN_G_TRF of the channel held off
     struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
     uint8_t tia_ict[2];                      // ICT_TIAMAIN_RFE by channel
@@ -175,7 +176,8 @@ int lms7002m_sxx_tune(lms7002m_state_t* m, lms7002m_sxx_path_t rx, unsigned fref
 
 // XBUF, AFE, LDO
 int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb);
-// Powers the RX ADC of the given channel(s) off and on, the rest of the AFE stays as it is. The clock of an ADC
+// Powers the RX ADC of the given channel(s) off and on, the rest of the AFE stays as lms7002m_afe_enable() set it
+// (an ADC that is off there stays off). The clock of an ADC
 // comes back in any of the CGEN periods that make one ADC clock period, so its sampling moment moves against the
 // other ADC
 int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb);

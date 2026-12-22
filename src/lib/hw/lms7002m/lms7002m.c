@@ -135,6 +135,8 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
     memset(out->tbb, 0, sizeof(out->tbb));
     memset(out->trf, 0, sizeof(out->trf));
     out->tx_analog_off[0] = out->tx_analog_off[1] = false;
+    out->rxen[0] = out->rxen[1] = false;
+    out->txen[0] = out->txen[1] = false;
     // The TBB the chip has after reset: on, the high band filter powered
     out->tbb[0].path = out->tbb[1].path = TBB_HBF;
     out->tbb[0].mode = out->tbb[1].mode = TBB_MODE_NORMAL;
@@ -169,6 +171,8 @@ int lms7002m_destroy(lms7002m_state_t *m)
 {
     m->reg_en_dir[0] = 0;
     m->reg_en_dir[1] = 0;
+    m->rxen[0] = m->rxen[1] = false;
+    m->txen[0] = m->txen[1] = false;
 
     uint32_t regs[2 * 2 + 1], j = 0;
     for (unsigned i = 0; i < 2; i++) {
@@ -918,42 +922,39 @@ mac_restore:
 }
 
 
+// AFE_0x0082 isn't read back: its write word is made from the state, the same in every function that writes it
+static uint32_t _lms7002m_afe_reg(const lms7002m_state_t* m)
+{
+    return MAKE_LMS7002M_AFE_0x0082(4,
+                                    AFE_0X0082_MODE_INTERLEAVE_AFE_2ADCS,
+                                    AFE_0X0082_MUX_AFE_1_MUXOFF,
+                                    AFE_0X0082_MUX_AFE_2_MUXOFF,
+                                    0, //PD_AFE,
+                                    m->rxen[0] ? 0 : 1u, //PD_RX_AFE1
+                                    m->rxen[1] ? 0 : 1u, //PD_RX_AFE2
+                                    m->txen[0] ? 0 : 1u, //PD_TX_AFE1
+                                    m->txen[1] ? 0 : 1u, //PD_TX_AFE2
+                                    m->rxen[0] || m->rxen[1] || m->txen[0] || m->txen[1] ? 1u : 0);
+}
+
 int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb)
 {
-    uint32_t regs[] = {
-        MAKE_LMS7002M_AFE_0x0082(4,
-                                 AFE_0X0082_MODE_INTERLEAVE_AFE_2ADCS,
-                                 AFE_0X0082_MUX_AFE_1_MUXOFF,
-                                 AFE_0X0082_MUX_AFE_2_MUXOFF,
-                                 0, //PD_AFE,
-                                 rxa ? 0 : 1u, //PD_RX_AFE1
-                                 rxb ? 0 : 1u, //PD_RX_AFE2
-                                 txa ? 0 : 1u, //PD_TX_AFE1
-                                 txb ? 0 : 1u, //PD_TX_AFE2
-                                 rxa || rxb || txa || txb ? 1u : 0),
-    };
-    return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+    m->rxen[0] = rxa;
+    m->rxen[1] = rxb;
+    m->txen[0] = txa;
+    m->txen[1] = txb;
+
+    uint32_t reg = _lms7002m_afe_reg(m);
+    return lms7002m_spi_post(m, &reg, 1);
 }
 
 int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb)
 {
-    uint16_t afe = 0;
-    int res = lms7002m_spi_rd(m, AFE_0x0082, &afe);
-    if (res)
-        return res;
+    // The ADCs as lms7002m_afe_enable() set them: one that is off there stays off
+    uint32_t reg_on = _lms7002m_afe_reg(m);
+    uint32_t reg_off = reg_on | (rxa ? AFE_0X0082_PD_RX_AFE1_MSK : 0) | (rxb ? AFE_0X0082_PD_RX_AFE2_MSK : 0);
 
-    uint16_t afe_off = afe;
-    if (rxa) {
-        SET_LMS7002M_AFE_0X0082_PD_RX_AFE1(afe_off, 1);
-    }
-    if (rxb) {
-        SET_LMS7002M_AFE_0X0082_PD_RX_AFE2(afe_off, 1);
-    }
-
-    uint32_t reg_off = MAKE_LMS7002M_REG_WR(AFE_0x0082, afe_off);
-    uint32_t reg_on = MAKE_LMS7002M_REG_WR(AFE_0x0082, afe);
-
-    res = lms7002m_spi_post(m, &reg_off, 1);
+    int res = lms7002m_spi_post(m, &reg_off, 1);
     usleep(1000);
     // The second write goes out whatever the first one returned, not to leave the ADC off
     int res2 = lms7002m_spi_post(m, &reg_on, 1);
