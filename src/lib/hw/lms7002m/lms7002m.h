@@ -46,6 +46,7 @@ struct lms7002m_tbb_cfg {
     uint8_t path : 2; // lms7002m_tbb_path_t
     uint8_t mode : 3; // lms7002m_tbb_mode_t
     uint8_t ccal;     // CCAL_LPFLAD_TBB: the capacitors of all TBB filters, 0 .. 31 (16 after reset, about 1.5 % a step)
+    uint16_t s5;      // the real pole stage as lms7002m_lpf_params.s5 has it
 };
 
 struct lms7002m_rbb_cfg {
@@ -98,6 +99,7 @@ struct lms7002m_lpf_params
     unsigned rcc;
     unsigned r;
     unsigned c;
+    unsigned s5;    // TBB only: 0 - the real pole stage with its capacitors bypassed, 1 .. 256 - on, RCAL_LPFS5 + 1
 };
 typedef struct lms7002m_lpf_params lms7002m_lpf_params_t;
 
@@ -423,6 +425,10 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
 // The TX filter for a bandwidth: r is RCAL of the ladder or the high band biquad, c the capacitors (CCAL_LPFLAD_TBB),
 // rcc the current amplifier gain (CG_IAMP_TBB)
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);
+// The ladder at its narrowest and the real pole stage on, which takes the corner under what the ladder reaches: for
+// bw under LMS7002M_TBB_POLE_MAX. The passband is the pole's: 1 dB down at half the corner, 2 dB at 3/4 of it
+int lms7002m_tbb_lpf_pole_def(unsigned bw, lms7002m_lpf_params_t *params);
+#define LMS7002M_TBB_POLE_MAX 3400000u
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 #define LMS7002M_TBB_CCAL_RESET 16
 // Where the analog filters of a bandwidth bw (the sample rate when none is set) are 3 dB down, RX chain and TX
@@ -430,7 +436,6 @@ int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 #define LMS7002M_LPF_CORNER(bw)   ((unsigned)((bw) / 1.25))
 // The ladder is the TX filter up to here, the high band biquad above (it doesn't go under a corner of 26 MHz)
 #define LMS7002M_TBB_LAD_MAX 32000000u
-
 
 // Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);

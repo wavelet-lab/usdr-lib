@@ -266,6 +266,9 @@ enum {
     /* TX filter: the capacitors for the bandwidth that is set, and its check */
     XSDR_CAL_TXLPF = 128,
     XSDR_CAL_TXLPF_CHECK = 1024,
+    /* TX filter: with XSDR_CAL_TXLPF, the real pole stage on for bandwidths the ladder doesn't reach (under 3.4 MHz),
+       a passband that falls by 1 dB at half the corner; plain XSDR_CAL_TXLPF puts it off again */
+    XSDR_CAL_TXLPF_POLE = 2048,
 
     /* TX is externally feed to TX */
     XSDR_CAL_EXT_FB = 256,
@@ -295,7 +298,7 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
 // measures it; see xsdr_ctrl.c. The result is kept and used whenever that bandwidth is set again
 int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
 // The TX filter of the channels in chmask, through the baseband loopback: needs TX and RX of a channel running
-int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
+int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only, bool pole);
 
 int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 

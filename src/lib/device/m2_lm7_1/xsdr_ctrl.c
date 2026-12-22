@@ -4425,8 +4425,8 @@ static int _xsdr_lpf_search(xsdr_dev_t *d, struct lpf_ctx *c, lms7002m_lpf_param
         const double ratio = (k->dir < 0) ? cross / f_hz : f_hz / cross;
         const long cnew = lround(((double)*code + k->k0) * ratio - k->k0);
         const long cnext = _lpf_try_next(&tr, (long)*code, *at, cnew);
-        USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", LPF_LOG_STEP, "%s filter %c: R %u C %u: %.2f dB at %.3f MHz, 3 dB down at %.3f MHz, next %ld\n",
-                    c->tx ? "TX" : "RX", 'A' + c->ch, p->r, p->c, *at, f_hz / 1e6, cross / 1e6, cnext);
+        USDR_LL_LOG(d->base.lmsstate.dev, "XDEV", LPF_LOG_STEP, "%s filter %c: R %u C %u S5 %u: %.2f dB at %.3f MHz, 3 dB down at %.3f MHz, next %ld\n",
+                    c->tx ? "TX" : "RX", 'A' + c->ch, p->r, p->c, p->s5, *at, f_hz / 1e6, cross / 1e6, cnext);
         read = true;
         if (fabs(*at + 3) <= 0.15)
             break;
@@ -4826,6 +4826,7 @@ int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
 // its highest loss.
 enum {
     TXLPF_C0 = 54,             // the capacitors go as CCAL + 54 (see lms7002m_tbb_lpf_def())
+    TXLPF_S5_K0 = 54,          // the corner with the real pole on as RCAL_LPFS5 + 55, the code here being RCAL_LPFS5 + 1
 };
 
 struct txlpf_res {
@@ -4880,8 +4881,10 @@ static int _xsdr_txlpf_channel(xsdr_dev_t *d, struct lpf_ctx *c, bool tune, bool
         res = res ? res : _xsdr_lpf_corner(d, c, fc, t.amp, -3, NULL, NULL, &r->before, NULL);
         r->at = r->before;
         if (!check_only) {
+            // The capacitors, or the resistor of the real pole stage when it is on
             const struct lpf_knob caps = { &r->set.lpf.c, 0, 31, TXLPF_C0, -1 };
-            res = res ? res : _xsdr_lpf_search(d, c, &r->set.lpf, &caps, 0, 0, fc, t.amp, NULL, &r->at, &r->at_end, &r->ok);
+            const struct lpf_knob pole = { &r->set.lpf.s5, 1, 256, TXLPF_S5_K0, +1 };
+            res = res ? res : _xsdr_lpf_search(d, c, &r->set.lpf, r->set.lpf.s5 ? &pole : &caps, 0, 0, fc, t.amp, NULL, &r->at, &r->at_end, &r->ok);
         }
     } else if (!res) {
         r->hd2 = t.hd2;
@@ -4891,7 +4894,7 @@ static int _xsdr_txlpf_channel(xsdr_dev_t *d, struct lpf_ctx *c, bool tune, bool
     return res;
 }
 
-int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
+int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only, bool pole)
 {
     lldev_t dev = d->base.lmsstate.dev;
     lms7002m_state_t *lms = &d->base.lmsstate;
@@ -4932,6 +4935,16 @@ int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
             USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: no filter is in use at a bandwidth of %.1f MHz\n", 'A' + ch, bw / 1e6);
             return -EINVAL;
         }
+        // The real pole stage on below what the ladder reaches, or off again
+        if (!check_only && (pole || r[ch].set.lpf.s5)) {
+            if (!pole || lms7002m_tbb_lpf_pole_def(bw, &r[ch].set.lpf) != 0) {
+                if (pole) {
+                    USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: the real pole is for bandwidths under %.1f MHz; %.2f MHz takes the ladder alone\n",
+                                'A' + ch, LMS7002M_TBB_POLE_MAX / 1e6, bw / 1e6);
+                }
+                lms7002m_tx_lpf_def(bw, &r[ch].set);
+            }
+        }
         // The reference low against the corner, the corner within what the aliases cover and away from the DAC rate
         if (c.bin > LMS7002_RX_LPF_CORNER(bw) / 4 || bw * 1.2 > fs_adc * 6 || bw * 1.2 > c.fs_dac / 3) {
             USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: a bandwidth of %.2f MHz can't be measured at an LML rate of %.2f MHz, ADC %.2f MHz, DAC %.2f MHz\n",
@@ -4964,8 +4977,9 @@ int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
     }
 
     // As for the RX filter: the two channels are alike, and the mean keeps them together
-    if (!res && !check_only && chmask == 3 && r[0].set.bw == r[1].set.bw) {
+    if (!res && !check_only && chmask == 3 && r[0].set.bw == r[1].set.bw && (r[0].set.lpf.s5 != 0) == (r[1].set.lpf.s5 != 0)) {
         r[0].set.lpf.c = r[1].set.lpf.c = (r[0].set.lpf.c + r[1].set.lpf.c + 1) / 2;
+        r[0].set.lpf.s5 = r[1].set.lpf.s5 = (r[0].set.lpf.s5 + r[1].set.lpf.s5 + 1) / 2;
     }
     for (unsigned ch = 0; ch < 2 && !res; ch++) {
         if (!(chmask & (1u << ch)))
@@ -5008,15 +5022,17 @@ int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only)
             continue;
 
         const struct txlpf_res *q = &r[ch];
-        USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s %c: bandwidth %.2f MHz (%s), corner %.2f MHz: %.1f / %.1f / %.1f dB at 1/4, 1/2 and 3/4 of the corner, %.1f dB at the corner (was %.1f); C %u -> %u, R %u\n",
-                    check_only ? "check" : "calibration", 'A' + ch, q->set.bw / 1e6, _txlpf_path_name(q->set.path),
-                    LMS7002_RX_LPF_CORNER(q->set.bw) / 1e6, q->shape[0], q->shape[1], q->shape[2], q->shape[3], q->before, q->was.lpf.c, q->set.lpf.c, q->set.lpf.r);
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s %c: bandwidth %.2f MHz (%s%s), corner %.2f MHz: %.1f / %.1f / %.1f dB at 1/4, 1/2 and 3/4 of the corner, %.1f dB at the corner (was %.1f); C %u -> %u, R %u, real pole %d -> %d\n",
+                    check_only ? "check" : "calibration", 'A' + ch, q->set.bw / 1e6, _txlpf_path_name(q->set.path), q->set.lpf.s5 ? " and real pole" : "",
+                    LMS7002_RX_LPF_CORNER(q->set.bw) / 1e6, q->shape[0], q->shape[1], q->shape[2], q->shape[3], q->before, q->was.lpf.c, q->set.lpf.c, q->set.lpf.r,
+                    (int)q->was.lpf.s5 - 1, (int)q->set.lpf.s5 - 1);
         USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX filter %s %c: test tone HD2 %.0f dBc, HD3 %.0f dBc; the corner reading moves by %.2f dB with the tone %.0f dB lower\n",
                     check_only ? "check" : "calibration", 'A' + ch, q->hd2, q->hd3, q->lin, q->lin_step);
         if (!check_only && q->at_end) {
             // As far as the filter goes: kept, not a failure
-            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: the capacitors are at the end of the range (C %u, R %u) and %.1f dB down at the corner\n",
-                        'A' + ch, q->set.lpf.c, q->set.lpf.r, -q->at);
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: %s at the end of the range (C %u, R %u, real pole %d) and %.1f dB down at the corner%s\n",
+                        'A' + ch, q->set.lpf.s5 ? "the real pole is" : "the capacitors are", q->set.lpf.c, q->set.lpf.r, (int)q->set.lpf.s5 - 1, -q->at,
+                        (!q->set.lpf.s5 && q->set.bw < LMS7002M_TBB_POLE_MAX) ? "; the ladder doesn't go lower, \"txlpfpole\" takes the real pole for it" : "");
         } else if (!check_only && !q->ok) {
             USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX filter calibration %c: the search ended away from 3 dB down; the nearest setting is kept\n", 'A' + ch);
             all_ok = false;
@@ -5069,7 +5085,8 @@ int xsdr_calibrate(xsdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
         return res;
 
     if (param & (XSDR_CAL_TXLPF | XSDR_CAL_TXLPF_CHECK)) {
-        res = xsdr_tx_lpf_calibrate(d, (param & XSDR_CAL_ALLCH) ? 3 : (1u << channel), (param & XSDR_CAL_TXLPF) == 0);
+        res = xsdr_tx_lpf_calibrate(d, (param & XSDR_CAL_ALLCH) ? 3 : (1u << channel), (param & XSDR_CAL_TXLPF) == 0,
+                                    (param & XSDR_CAL_TXLPF_POLE) != 0);
         if (res || (param & (XSDR_CAL_RXLPF | XSDR_CAL_RXLPF_CHECK | XSDR_CAL_RXLO | XSDR_CAL_TXLO | XSDR_CAL_RXIQIMB | XSDR_CAL_TXIQIMB)) == 0)
             return res;
     }
