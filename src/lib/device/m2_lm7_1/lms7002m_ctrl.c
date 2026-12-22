@@ -273,7 +273,8 @@ int lms7002m_set_gain(lms7002_dev_t *d,
             gain = 0;
         actual = gain;
 
-        res = lms7002m_trf_gain(&d->lmsstate, TRF_GAIN_PAD, -10 * gain, &aret);
+        // lms7002m_trf_gain() takes and gives back the gain, 0 or below like this one; tx_loss[] keeps the loss
+        res = lms7002m_trf_gain(&d->lmsstate, TRF_GAIN_PAD, 10 * gain, &aret);
         if (channel & LMS7_CH_A)
             d->tx_loss[0] = aret / -10;
         if (channel & LMS7_CH_B)
@@ -284,7 +285,8 @@ int lms7002m_set_gain(lms7002_dev_t *d,
             gain = 0;
         actual = gain;
 
-        res = lms7002m_trf_gain(&d->lmsstate, TRF_GAIN_PAD, -10 * gain, &aret);
+        // lms7002m_trf_gain() takes and gives back the gain, 0 or below like this one; tx_loss[] keeps the loss
+        res = lms7002m_trf_gain(&d->lmsstate, TRF_GAIN_PAD, 10 * gain, &aret);
         if (channel & LMS7_CH_A)
             d->tx_loss[0] = aret / -10;
         if (channel & LMS7_CH_B)
