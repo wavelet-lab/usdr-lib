@@ -218,18 +218,21 @@ int lms7002m_set_gain(lms7002_dev_t *d,
     if (res)
         return res;
     unsigned ogain = gain;
+    // In the order of enum rfic_lms7_gain_types
     static const char* s_gains[] = {
+        "RX_AUTO",
         "RX_LNA",
         "RX_TIA",
         "RX_PGA",
         "RX_LB",
+        "TX_AUTO",
         "TX_PAD",
         "TX_LB",
         "TX_PGA",
         "{invalid}",
     };
     USDR_LL_LOG(d->lmsstate.dev, "XDEV", USDR_LOG_INFO, "Set gain %s to %d on %d channel\n",
-             s_gains[MIN(gain_type, SIZEOF_ARRAY(s_gains))],
+             s_gains[MIN(gain_type, SIZEOF_ARRAY(s_gains) - 1)],
              gain,
              channel);
     res = lms7002m_mac_set(&d->lmsstate, channel);
