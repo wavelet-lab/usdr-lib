@@ -28,5 +28,13 @@ int phy_rfe_pwrdc_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen
                       unsigned range, int *meas1000db);
 int phy_do_meas_nco_avg(lldev_t d, uint32_t llreg, unsigned range, int channel, unsigned acc_idx, int* oaccum);
 
+// The mean of the samples, in their LSB, as I and Q, over acc_idx * 65536 samples from now
+int phy_rfe_mean_get(lldev_t d, uint32_t llreg, unsigned acc_norm, int prev_gen, unsigned chan_no,
+                     double* oi, double* oq);
+int phy_do_meas_nco_mean(lldev_t d, uint32_t llreg, int channel, unsigned acc_idx, double* oi, double* oq);
+
+// The power of the mean (i, q) relative to the full scale range, in 1/1000 dB
+int phy_dc_estim_dbfs(double i, double q, unsigned range);
+
 
 #endif

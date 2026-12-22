@@ -30,6 +30,7 @@ struct lms6002d_state {
     uint8_t rxpll_vco_div_bufsel;
     uint8_t rfe_in1sel_dci;
     uint8_t rfe_gain_lna_sel;
+    uint8_t rfe_lomix_glna3;
     uint8_t trf_pa_ctrl;
 
     uint8_t trf_vga1_gain;
@@ -80,6 +81,14 @@ int lms6002d_set_txvga1_gain(lms6002d_state_t* obj, unsigned vga);
 int lms6002d_set_txvga2_gain(lms6002d_state_t* obj, unsigned vga);
 
 int lms6002d_set_rx_extterm(lms6002d_state_t* obj, bool extterm);
+
+enum lms6002d_rx_lna_load {
+    RX_LNA_RDLINT_DEFAULT = 0x37, // internal load of LNA1 and LNA2 at power-up (FAQ v1.0r12, 5.27)
+    RX_MIX_LOBN_DEFAULT = 3,      // LO bias of the RX mixer at reset
+};
+
+// Internal load resistor of LNA1 / LNA2 (RDLINT_LNA, 6 bits) and LO bias of the RX mixer (LOBN_MIX, 4 bits)
+int lms6002d_set_rx_lna_load(lms6002d_state_t* obj, unsigned rdlint, unsigned lobn);
 
 enum lms6002d_rx_path {
     RXPATH_OFF = 0,

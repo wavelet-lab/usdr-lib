@@ -131,85 +131,317 @@ enum sigtype {
     USDR_SAMPLERATE_CHANGED,
 };
 
+// Gain steps of the RX LNA codes GAIN_RX_AUTO takes in turn, in 0.1 dB, against the RX frequency in MHz (at the antenna port):
+// step1_10db from the first code to the second, step2_10db from the second to the third. One table per RFIC input, since
+// LNA1, LNA2 and LNA3 differ, and LNA1 with each of its loads (see _usdr_rx_lna_load_update())
 struct gain_interpolator_lut {
     uint16_t freqmhz;
-    uint8_t lna1_10db;
-    uint8_t lna2_10db;
+    uint8_t step1_10db;
+    uint8_t step2_10db;
 };
 
-// LUT for RX LNA1/LNA2
-static struct gain_interpolator_lut s_lna_gains[] = {
-    { 230, 203, 51 },
-    { 240, 200, 45 },
-    { 250, 201, 42 },
-    { 275, 188, 67 },
-    { 300, 167, 101 },
-    { 325, 172, 100 },
-    { 350, 184, 88 },
-    { 375, 188, 82 },
-    { 400, 188, 79 },
-    { 425, 187, 77 },
-    { 450, 185, 76 },
-    { 475, 182, 75 },
-    { 500, 181, 74 },
-    { 600, 177, 71 },
-    { 700, 172, 68 },
-    { 800, 162, 66 },
-    { 900, 155, 64 },
-    { 1000, 152, 61 },
-    { 1100, 143, 60 },
-    { 1200, 134, 59 },
-    { 1300, 129, 58 },
-    { 1400, 119, 58 },
-    { 1500, 108, 58 },
-    { 1600, 103, 56 },
-    { 1700, 99, 55 },
-    { 1800, 89, 55 },
-    { 1900, 86, 54 },
-    { 2000, 88, 53 },
-    { 2100, 82, 53 },
-    { 2200, 80, 51 },
-    { 2300, 85, 51 },
-    { 2400, 78, 52 },
-    { 2500, 70, 51 },
-    { 2600, 70, 51 },
-    { 2700, 61, 52 },
-    { 2800, 68, 52 },
-    { 2900, 62, 50 },
-    { 3000, 62, 50 },
-    { 3100, 57, 50 },
-    { 3200, 48, 49 },
-    { 3300, 51, 48 },
-    { 3400, 48, 48 },
-    { 3500, 42, 48 },
-    { 3600, 46, 47 },
-    { 3700, 47, 46 },
-    { 3800, 42, 45 },
-    { 3850, 43, 45 },
+// W and H: G_LNA bypass -> mid -> max, measured on a uSDR rev3 without the Pro front end with a -65 dBm tone on the RF port
+// (usdr_pro_fe_rx_data/lnasteps.py and lnasteptab.py)
+// LNA1 (W), the chip's LNA load (RDLINT_LNA 0x37, LOBN_MIX 3): bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_w[] = {
+    { 230, 179, 54 },
+    { 250, 177, 74 },
+    { 275, 176, 92 },
+    { 300, 179, 82 },
+    { 325, 176, 84 },
+    { 350, 171, 79 },
+    { 375, 168, 79 },
+    { 400, 168, 77 },
+    { 425, 168, 76 },
+    { 450, 170, 74 },
+    { 475, 181, 76 },
+    { 500, 183, 73 },
+    { 600, 184, 59 },
+    { 700, 165, 60 },
+    { 800, 142, 62 },
+    { 900, 132, 62 },
+    { 1000, 140, 57 },
+    { 1100, 152, 50 },
+    { 1200, 143, 51 },
+    { 1300, 120, 54 },
+    { 1400, 108, 54 },
+    { 1500, 100, 53 },
+    { 1600, 94, 52 },
+    { 1700, 109, 47 },
+    { 1800, 111, 47 },
+    { 1900, 86, 51 },
+    { 2000, 62, 51 },
+    { 2100, 68, 48 },
+    { 2200, 95, 44 },
+    { 2300, 99, 43 },
+    { 2400, 86, 46 },
+    { 2500, 73, 48 },
+    { 2600, 62, 49 },
+    { 2700, 50, 47 },
+    { 2800, 63, 45 },
+    { 2900, 62, 47 },
+    { 3000, 47, 48 },
+    { 3100, 31, 49 },
+    { 3200, 24, 48 },
+    { 3300, 22, 45 },
+    { 3400, 39, 46 },
+    { 3500, 39, 47 },
+    { 3600, 31, 48 },
+    { 3700, 16, 49 },
+    { 3800, 7, 47 },
+    { 3850, 6, 47 },
 };
 
-static void _interpolate_lan_gains(unsigned freq, unsigned *lna1, unsigned *lna2)
+// LNA1 (W), the tuned load (RDLINT_LNA 0x2C, LOBN_MIX 15): bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_w_tuned[] = {
+    { 230, 113, 52 },
+    { 250, 111, 52 },
+    { 275, 112, 62 },
+    { 300, 111, 65 },
+    { 325, 103, 71 },
+    { 350, 102, 69 },
+    { 375, 101, 70 },
+    { 400, 101, 69 },
+    { 425, 103, 67 },
+    { 450, 107, 67 },
+    { 475, 119, 72 },
+    { 500, 122, 68 },
+    { 600, 124, 59 },
+    { 700, 110, 58 },
+    { 800, 93, 62 },
+    { 900, 87, 62 },
+    { 1000, 99, 59 },
+    { 1100, 119, 53 },
+    { 1200, 106, 53 },
+    { 1300, 87, 57 },
+    { 1400, 72, 57 },
+    { 1500, 67, 56 },
+    { 1600, 66, 55 },
+    { 1700, 79, 51 },
+    { 1800, 84, 50 },
+    { 1900, 63, 54 },
+    { 2000, 40, 56 },
+    { 2100, 49, 52 },
+    { 2200, 72, 47 },
+    { 2300, 80, 47 },
+    { 2400, 71, 50 },
+    { 2500, 58, 51 },
+    { 2600, 44, 52 },
+    { 2700, 35, 51 },
+    { 2800, 48, 49 },
+    { 2900, 51, 51 },
+    { 3000, 36, 53 },
+    { 3100, 21, 51 },
+    { 3200, 15, 51 },
+    { 3300, 11, 51 },
+    { 3400, 27, 50 },
+    { 3500, 30, 50 },
+    { 3600, 18, 52 },
+    { 3700, 4, 53 },
+    { 3800, 0, 51 },
+    { 3850, 0, 51 },
+};
+
+// LNA2 (H), the chip's LNA load: bypass -> mid, mid -> max
+static const struct gain_interpolator_lut s_lna_gains_h[] = {
+    { 230, 179, 86 },
+    { 250, 173, 85 },
+    { 275, 175, 77 },
+    { 300, 175, 82 },
+    { 325, 174, 90 },
+    { 350, 173, 80 },
+    { 375, 167, 78 },
+    { 400, 172, 78 },
+    { 425, 172, 75 },
+    { 450, 168, 82 },
+    { 475, 169, 76 },
+    { 500, 163, 77 },
+    { 600, 158, 75 },
+    { 700, 154, 73 },
+    { 800, 147, 71 },
+    { 900, 146, 70 },
+    { 1000, 144, 68 },
+    { 1100, 148, 65 },
+    { 1200, 157, 59 },
+    { 1300, 162, 54 },
+    { 1400, 162, 50 },
+    { 1500, 167, 46 },
+    { 1600, 168, 42 },
+    { 1700, 165, 42 },
+    { 1800, 154, 45 },
+    { 1900, 139, 48 },
+    { 2000, 118, 52 },
+    { 2100, 111, 50 },
+    { 2200, 122, 47 },
+    { 2300, 115, 50 },
+    { 2400, 103, 52 },
+    { 2500, 93, 53 },
+    { 2600, 83, 54 },
+    { 2700, 68, 54 },
+    { 2800, 66, 50 },
+    { 2900, 82, 48 },
+    { 3000, 80, 51 },
+    { 3100, 66, 53 },
+    { 3200, 49, 53 },
+    { 3300, 38, 51 },
+    { 3400, 48, 47 },
+    { 3500, 65, 46 },
+    { 3600, 68, 48 },
+    { 3700, 58, 51 },
+    { 3800, 45, 51 },
+    { 3850, 43, 50 },
+};
+
+// L: LNA3 has no bypass (G_LNA 00, 01 and 11 all give its full gain, within 0.2 dB), so its codes are mid -> max and there is
+// no second step. Measured through the LF port of a uSDR rev3 without the Pro front end at the input frequency in MHz, VGA1 5 dB,
+// a -35 dBm tone (usdr_pro_fe_rx_data/lms_lnasteps_l.jsonl). With VGA1 30 dB the step reads 1..2 dB less below 30 MHz, where
+// the board's own lines at 1.5..3.5 MHz already compress the chain at that gain
+static const struct gain_interpolator_lut s_lna_gains_l[] = {
+    { 2, 51, 0 },
+    { 5, 53, 0 },
+    { 10, 54, 0 },
+    { 20, 56, 0 },
+    { 30, 60, 0 },
+    { 40, 63, 0 },
+    { 50, 61, 0 },
+    { 60, 60, 0 },
+    { 70, 60, 0 },
+    { 80, 61, 0 },
+    { 90, 57, 0 },
+    { 100, 56, 0 },
+    { 110, 55, 0 },
+    { 120, 54, 0 },
+    { 130, 54, 0 },
+    { 140, 55, 0 },
+    { 150, 57, 0 },
+    { 160, 57, 0 },
+    { 170, 58, 0 },
+    { 180, 58, 0 },
+    { 190, 58, 0 },
+    { 200, 58, 0 },
+    { 210, 57, 0 },
+    { 220, 57, 0 },
+    { 230, 57, 0 },
+};
+
+// The hold of GAIN_RX_AUTO's LNA steps on LNA1 and LNA2 (_usdr_rx_auto_rfic()): the dB of VGA1 after each LNA step with which the
+// chain is at most 1 dB into compression when the ADC reads -6 dBFS, against the RX frequency in MHz. The RFIC's own: measured
+// on a uSDR Pro with its front end on the attenuator input at 0 dB, where the front end is passive and the RFIC sees the RX port
+// (usdr_pro_fe_rx_data/rx_ladder_an.json, gen_rxgain_tab.py), with the chip's LNA1 load; the tuned load of the uSDR (from 700 MHz)
+// has less LNA gain and compresses later, so it holds more than it needs. RF_H from 2565 MHz, RF_W below. LNA3 has a single
+// step and no hold. With the Pro front end planning the gain the hold is that of the plan (usdr_pro_fe_rx_gain_plan())
+struct rx_lna_hold {
+    uint16_t freqmhz;
+    uint8_t hold;
+};
+
+// generated by usdr_pro_fe_rx_data/gen_rxgain_tab.py
+static const struct rx_lna_hold s_rx_lna_hold[] = {
+    {  230,  9 }, {  250,  8 }, {  375,  4 }, {  500,  2 }, {  625,  2 }, {  750,  3 }, {  875,  3 }, { 1000,  2 },
+    { 1125,  1 }, { 1250,  2 }, { 1377,  0 }, { 1500,  0 }, { 1625,  0 }, { 1750,  1 }, { 1875,  2 }, { 2000,  1 },
+    { 2125,  0 }, { 2250,  1 }, { 2375,  0 }, { 2500,  0 }, { 2625,  1 }, { 2750,  2 }, { 2875,  2 }, { 3000,  2 },
+    { 3125,  3 }, { 3250,  3 }, { 3375,  3 }, { 3500,  3 }, { 3625,  4 }, { 3750,  5 }, { 3850,  5 },
+};
+
+static void _interpolate_lna_gains(const struct gain_interpolator_lut *lut, unsigned cnt, unsigned freq,
+                                   unsigned *step1, unsigned *step2)
 {
-    if (freq < s_lna_gains[0].freqmhz)
-        freq = s_lna_gains[0].freqmhz;
-    else if (freq > s_lna_gains[SIZEOF_ARRAY(s_lna_gains) - 1].freqmhz)
-        freq = s_lna_gains[SIZEOF_ARRAY(s_lna_gains) - 1].freqmhz;
+    if (freq < lut[0].freqmhz)
+        freq = lut[0].freqmhz;
+    else if (freq > lut[cnt - 1].freqmhz)
+        freq = lut[cnt - 1].freqmhz;
 
     unsigned i;
-    for (i = 1; i < SIZEOF_ARRAY(s_lna_gains); i++) {
-        if (s_lna_gains[i].freqmhz >= freq)
+    for (i = 1; i < cnt - 1; i++) {
+        if (lut[i].freqmhz >= freq)
             break;
     }
 
-    int imhz = (freq - s_lna_gains[i - 1].freqmhz);
-    int dmhz = (s_lna_gains[i].freqmhz - s_lna_gains[i - 1].freqmhz);
-    unsigned v1 = (int)(s_lna_gains[i].lna1_10db - s_lna_gains[i - 1].lna1_10db) * imhz / dmhz + s_lna_gains[i - 1].lna1_10db;
-    unsigned v2 = (int)(s_lna_gains[i].lna2_10db - s_lna_gains[i - 1].lna2_10db) * imhz / dmhz + s_lna_gains[i - 1].lna2_10db;
-
-    *lna1 = v1;
-    *lna2 = v2;
+    int imhz = (freq - lut[i - 1].freqmhz);
+    int dmhz = (lut[i].freqmhz - lut[i - 1].freqmhz);
+    *step1 = (int)(lut[i].step1_10db - lut[i - 1].step1_10db) * imhz / dmhz + lut[i - 1].step1_10db;
+    *step2 = (int)(lut[i].step2_10db - lut[i - 1].step2_10db) * imhz / dmhz + lut[i - 1].step2_10db;
 }
 
+// LNA1 of a uSDR without the Pro front end, from 700 MHz up: a lower internal LNA load (RDLINT_LNA) and a higher LO bias of the
+// mixer (LOBN_MIX) take the noise figure down by 6..9 dB at 2..2.9 GHz, 1..2 dB at 1.1..1.75 GHz and 2..4 dB at 0.75..1 GHz
+// for 1..2, 2..3.5 and 4..8 dB less LNA gain (usdr_pro_fe_rx_data/lnacombo2.py, 50 ohm source). Below 700 MHz the chip's
+// load does as well or better. LNA1 behind the Pro front end was not measured with it and keeps the chip's load
+enum {
+    USDR_RX_LNA1_TUNED_MIN_HZ = 700000000,
+    USDR_RX_LNA1_TUNED_RDLINT = 0x2C,
+    USDR_RX_LNA1_TUNED_LOBN = 15,
+};
+
+static int _usdr_rx_lna_load_update(usdr_dev_t *d)
+{
+    bool tuned = !d->has_pro_fe && d->rx_rfic_lna == RXPATH_LNA1 && d->rx_lo >= USDR_RX_LNA1_TUNED_MIN_HZ;
+    if (tuned == d->rx_lna_tuned)
+        return 0;
+
+    int res = lms6002d_set_rx_lna_load(&d->lms,
+                                       tuned ? USDR_RX_LNA1_TUNED_RDLINT : RX_LNA_RDLINT_DEFAULT,
+                                       tuned ? USDR_RX_LNA1_TUNED_LOBN : RX_MIX_LOBN_DEFAULT);
+    if (res)
+        return res;
+
+    d->rx_lna_tuned = tuned;
+    USDR_LOG("UDEV", USDR_LOG_INFO, "%s: RX LNA load %s\n", lowlevel_get_devname(d->base.dev), tuned ? "tuned" : "default");
+    return 0;
+}
+
+// LNA gain steps of the RFIC input in use at the RX frequency
+static void _usdr_rx_lna_steps(const usdr_dev_t *d, unsigned *step1, unsigned *step2)
+{
+    unsigned fmhz = d->rx_lo / 1000000;
+
+    switch (d->rx_rfic_lna) {
+    case RXPATH_LNA2:
+        _interpolate_lna_gains(s_lna_gains_h, SIZEOF_ARRAY(s_lna_gains_h), fmhz, step1, step2);
+        break;
+    case RXPATH_LNA3:
+        _interpolate_lna_gains(s_lna_gains_l, SIZEOF_ARRAY(s_lna_gains_l), fmhz, step1, step2);
+        break;
+    default:
+        if (d->rx_lna_tuned) {
+            _interpolate_lna_gains(s_lna_gains_w_tuned, SIZEOF_ARRAY(s_lna_gains_w_tuned), fmhz, step1, step2);
+        } else {
+            _interpolate_lna_gains(s_lna_gains_w, SIZEOF_ARRAY(s_lna_gains_w), fmhz, step1, step2);
+        }
+        break;
+    }
+}
+
+// Hold of GAIN_RX_AUTO's LNA steps on the RFIC input in use at the RX frequency: between two points the larger of the two, outside
+// them the nearest; none on LNA3 and before the RX frequency is set
+static unsigned _usdr_rx_lna_hold(const usdr_dev_t *d)
+{
+    const unsigned cnt = SIZEOF_ARRAY(s_rx_lna_hold);
+    unsigned fmhz = d->rx_lo / 1000000;
+    unsigned i;
+
+    if (d->rx_rfic_lna == RXPATH_LNA3 || d->rx_lo == 0)
+        return 0;
+    if (fmhz <= s_rx_lna_hold[0].freqmhz)
+        return s_rx_lna_hold[0].hold;
+    for (i = 1; i < cnt; i++) {
+        if (fmhz <= s_rx_lna_hold[i].freqmhz) {
+            unsigned a = s_rx_lna_hold[i - 1].hold, b = s_rx_lna_hold[i].hold;
+            return (fmhz == s_rx_lna_hold[i].freqmhz || b > a) ? b : a;
+        }
+    }
+    return s_rx_lna_hold[cnt - 1].hold;
+}
+
+// G_LNA code for the LNA index 0, 1, 2 of GAIN_RX_AUTO. LNA3 has no bypass: G_LNA 01 is the bypass of LNA1 and LNA2 and gives
+// LNA3 its full gain, so LNA3 goes mid, then max
+static unsigned _usdr_rx_lna_code(const usdr_dev_t *d, unsigned idx)
+{
+    if (d->rx_rfic_lna == RXPATH_LNA3)
+        return (idx == 0) ? RXLNAGAIN_MID : RXLNAGAIN_MAX;
+
+    return (idx == 0) ? RXLNAGAIN_BYPASS : (idx == 1) ? RXLNAGAIN_MID : RXLNAGAIN_MAX;
+}
 
 static int8_t _lms6002d_rxvga1_db_to_int(double db)
 {
@@ -261,6 +493,13 @@ static int dev_gpo_set(lldev_t dev, unsigned bank, unsigned data)
     return lowlevel_reg_wr32(dev, 0, 0, ((bank & 0x7f) << 24) | (data & 0xff));
 }
 
+// Enable of the external RX mixer. It is active low on the board with the
+// uSDR Pro front end and active high on the others
+static int _usdr_rx_mixer_en(usdr_dev_t *d, bool en)
+{
+    return dev_gpo_set(d->base.dev, IGPO_RXMIX_EN, (en != d->has_pro_fe) ? 1 : 0);
+}
+
 static int dev_gpi_get32(lldev_t dev, unsigned bank, unsigned* data)
 {
     return lowlevel_reg_rd32(dev, 0, 16 + (bank / 4), data);
@@ -282,6 +521,19 @@ static int _usdr_set_lna_rx(usdr_dev_t *d, unsigned cfg_idx)
              txlbband, 0, 0 /* d->trf_lb_atten, d->trf_lb_loss */ );
 
     res = lms6002d_set_rx_path(&d->lms, ((d->rx_rfic_lna = band)));
+    if (res)
+        return res;
+
+    if (d->has_pro_fe) {
+        // RF_W is LNA1 and RF_H is LNA2; LNA3 is behind the up-converter mixer
+        res = usdr_pro_fe_rfic_rx_set(&d->pro_fe,
+                                      band == RXPATH_LNA1 ? USDR_PRO_FE_RFIC_RX_W :
+                                      band == RXPATH_LNA2 ? USDR_PRO_FE_RFIC_RX_H : USDR_PRO_FE_RFIC_RX_L);
+        if (res)
+            return res;
+    }
+
+    res = _usdr_rx_lna_load_update(d);
     if (res)
         return res;
 
@@ -342,6 +594,9 @@ int usdr_tx_gen_set(usdr_dev_t *d, bool enable, unsigned chanmsk, int16_t i, int
     return res;
 }
 
+static int _usdr_tx_level_apply(usdr_dev_t *d);
+static int _usdr_rx_gain_apply(usdr_dev_t *d);
+
 static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
 {
     const freq_auto_band_map_t* cfg = &d->cfg_auto_tx[cfg_idx];
@@ -356,7 +611,17 @@ static int _usdr_set_lna_tx(usdr_dev_t *d, unsigned cfg_idx)
     if (res)
         return res;
 
-    return usdr_set_tx_port_switch(d, /* d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
+    if (d->has_pro_fe) {
+        // PA2 of the LMS6002 (tx path H) is the high band output the front end has its first PA on
+        res = usdr_pro_fe_rfic_tx_set(&d->pro_fe, band == TXPATH_PA2 ? USDR_PRO_FE_RFIC_TX_HIGH : USDR_PRO_FE_RFIC_TX_LOW);
+        if (res)
+            return res;
+    }
+
+    res = usdr_set_tx_port_switch(d, /* d->rx_lna_lb_active ? cfg->swlb :*/ cfg->sw);
+
+    // Another RFIC output has another level: plan the TX gain or level asked for again
+    return res ? res : _usdr_tx_level_apply(d);
 }
 
 static int _usdr_pwr_state(usdr_dev_t *d, bool tx, bool enable)
@@ -389,17 +654,43 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
     switch (t) {
     case USDR_RX_LO_CHANGED:
         _usdr_pwr_state(d, false, true);
+        if (d->has_pro_fe) {
+            // The front end takes its filter for the new frequency. It may end at another RFIC input, asked for below
+            res = usdr_pro_fe_rx_freq_set(&d->pro_fe, d->rx_lo);
+        }
+        // fallthrough
     case USDR_RX_LNA_CHANGED:
         if (d->rx_rfic_path == USDR_RX_AUTO) {
             cfgidx = get_antenna_cfg_by_freq(d->rx_lo, d->cfg_auto_rx, USDR_MAX_RX_BANDS);
+            if (d->has_pro_fe) {
+                // The filter of the Pro front end, selected or taken for the frequency, ends at one RFIC input
+                unsigned fe_rx = usdr_pro_fe_rfic_rx_needed(&d->pro_fe);
+                unsigned fe_band = (fe_rx == USDR_PRO_FE_RFIC_RX_W) ? RXPATH_LNA1 :
+                                   (fe_rx == USDR_PRO_FE_RFIC_RX_H) ? RXPATH_LNA2 : RXPATH_LNA3;
+                for (unsigned i = 0; fe_rx != USDR_PRO_FE_RFIC_RX_NONE && i < USDR_MAX_RX_BANDS; i++) {
+                    if (d->cfg_auto_rx[i].band == fe_band) {
+                        cfgidx = i;
+                        break;
+                    }
+                }
+            }
             USDR_LOG("UDEV", USDR_LOG_INFO, "%s: Auto RX band selection: %s\n",
                         lowlevel_get_devname(d->base.dev), d->cfg_auto_rx[cfgidx].name0);
 
             res = (res) ? res : _usdr_set_lna_rx(d, cfgidx);
         }
+        // A fixed RX input keeps its band, but the load of LNA1 follows the frequency
+        res = (res) ? res : _usdr_rx_lna_load_update(d);
+        // The RX auto gain for the new frequency or input
+        res = (res) ? res : _usdr_rx_gain_apply(d);
         return res;
     case USDR_TX_LO_CHANGED:
         _usdr_pwr_state(d, true, true);
+        if (d->has_pro_fe) {
+            // The TX filter for the new frequency, before the level is planned there
+            res = usdr_pro_fe_tx_freq_set(&d->pro_fe, d->tx_lo);
+        }
+        // fallthrough
     case USDR_TX_LNA_CHANGED:
         if (d->tx_rfic_path == USDR_TX_AUTO) {
             cfgidx = get_antenna_cfg_by_freq(d->tx_lo, d->cfg_auto_tx, USDR_MAX_TX_BANDS);
@@ -407,6 +698,9 @@ static int _usdr_signal_event(usdr_dev_t *d, enum sigtype t)
                         lowlevel_get_devname(d->base.dev), d->cfg_auto_tx[cfgidx].name0);
 
             res = (res) ? res : _usdr_set_lna_tx(d, cfgidx);
+        } else if (t == USDR_TX_LO_CHANGED) {
+            // The RFIC output stays, the level of the front end at the new frequency does not
+            res = (res) ? res : _usdr_tx_level_apply(d);
         }
         return res;
 
@@ -659,6 +953,22 @@ int usdr_set_samplerate_ex(struct usdr_dev *d,
         if (ind >= SIZEOF_ARRAY(int_dec_x))
             ind = SIZEOF_ARRAY(int_dec_x) - 1;
 
+        // A converter rate that is asked for takes the decimation it needs, when the DSP has that one
+        unsigned convclk = adcclk ? adcclk : dacclk;
+        if (convclk) {
+            unsigned i;
+            for (i = 0; i < SIZEOF_ARRAY(int_dec_x); i++) {
+                if (rate * int_dec_x[i] == convclk)
+                    break;
+            }
+            if (i < SIZEOF_ARRAY(int_dec_x)) {
+                ind = i;
+            } else {
+                USDR_LOG("UDEV", USDR_LOG_WARNING, "%s: converter rate %u is not the sample rate %u times 1, 2, 4, 8, 16 or 32; %u is used\n",
+                         lowlevel_get_devname(dev), convclk, rate, rate * int_dec_x[ind]);
+            }
+        }
+
         rate *= int_dec_x[ind];
         nfo.out = rate << 1;
     }
@@ -803,6 +1113,9 @@ int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d)
 
     d->rx_corr.amp_corr = AMP_COMP_2CH_0DB; //AMP_COMP_1CH_0DB;
 
+    d->tx_gain_max = USDR_TX_GAIN_NORM;
+    d->tx_level_mode = USDR_TX_LEVEL_MANUAL;
+
     return 0;
 }
 
@@ -828,12 +1141,19 @@ int usdr_tx_vga1_dccorr(usdr_dev_t *d, int8_t i, int8_t q)
     return lms6002d_set_txvga1_dc(&d->lms, (uint8_t)ci, (uint8_t)cq);
 }
 
-// Report whether the PCAL6408A GPIO expander is on the board
-static int _usdr_pcal6408a_probe(struct usdr_dev *d)
+// Another RX path is selected in the Pro front end
+static int _usdr_pro_fe_rx_changed(void* param)
+{
+    return _usdr_signal_event((struct usdr_dev *)param, USDR_RX_LNA_CHANGED);
+}
+
+// Report whether the PCAL6408A GPIO expander is on the board. Only the uSDR Pro has it
+static int _usdr_pcal6408a_probe(struct usdr_dev *d, bool *found)
 {
     lldev_t dev = d->base.dev;
     int res = pcal6408a_check(dev, d->subdev, I2C_BUS_GPIO_EXP);
 
+    *found = (res == 0);
     if (res == 0) {
         USDR_LOG("UDEV", USDR_LOG_INFO, "GPIO expander PCAL6408A found\n");
     } else if (res == -ENODEV) {
@@ -844,7 +1164,7 @@ static int _usdr_pcal6408a_probe(struct usdr_dev *d)
     return res;
 }
 
-int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
+int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref, const char* pro_fe_params)
 {
     lldev_t dev = d->base.dev;
     int res;
@@ -1014,8 +1334,27 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
         res = dev_gpo_set(dev, IGPO_ENABLE_OSC, ext_clk == 1 ? 0 : 1);
         usleep(1000);
 
-        // GPIO expander PCAL6408A
-        res = res ? res : _usdr_pcal6408a_probe(d);
+        // GPIO expander PCAL6408A: with it the board is a uSDR Pro and has the Pro front end.
+        // The GPIO bank is at 1.8V by now, what the RFFE buses of the front end need
+        bool has_gpio_exp = false;
+        res = res ? res : _usdr_pcal6408a_probe(d, &has_gpio_exp);
+        if (res == 0 && has_gpio_exp) {
+            res = usdr_pro_fe_create(dev, d->subdev, I2C_BUS_GPIO_EXP, pro_fe_params,
+                                     &_usdr_pro_fe_rx_changed, d, &d->pro_fe);
+            d->has_pro_fe = (res == 0);
+
+            if (d->has_pro_fe) {
+                // USDR PRO switchover is better at 2100
+                d->cfg_auto_tx[0].stop_freq = 2100e6;
+
+                // USDR PRO switchover is better at 2570 between Band7 and Band8
+                d->cfg_auto_rx[1].stop_freq = 2570e6;
+            }
+        }
+    }
+
+    if (res == 0 && pro_fe_params && !d->has_pro_fe) {
+        USDR_LOG("UDEV", USDR_LOG_WARNING, "Parameter `usdrprofe` is ignored: the board has no uSDR Pro front end\n");
     }
 
     // Wait for clock to settle
@@ -1038,6 +1377,8 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
     res = lms6002d_create(dev, 0, SPI_LMS6, &d->lms);
     if (res)
         goto fail;
+    // lms6002d_create() leaves the chip's LNA load and mixer LO bias
+    d->rx_lna_tuned = false;
 
     // TODO: Apply si div
     d->lms.fref = d->fref;
@@ -1045,7 +1386,7 @@ int usdr_init(struct usdr_dev *d, int ext_clk, unsigned ext_fref)
     res = res ? res : lms6002d_trf_enable(&d->lms, false);
     res = res ? res : lms6002d_rfe_enable(&d->lms, false);
 
-    res = res ? res : dev_gpo_set(dev, IGPO_RXMIX_EN, 0);
+    res = res ? res : _usdr_rx_mixer_en(d, false);
 
     res = res ? res : usdr_set_rx_port_switch(d, d->cfg_auto_rx[1].sw);
     res = res ? res : usdr_set_tx_port_switch(d, d->cfg_auto_tx[0].sw);
@@ -1065,6 +1406,14 @@ fail:
 int usdr_dtor(struct usdr_dev *d)
 {
     lldev_t dev = d->base.dev;
+
+    // External RX mixer off. Its polarity depends on the front end, so before the front end is gone
+    _usdr_rx_mixer_en(d, false);
+
+    if (d->has_pro_fe) {
+        usdr_pro_fe_destroy(&d->pro_fe);
+        d->has_pro_fe = false;
+    }
 
     dev_gpo_set(dev, IGPO_LMS_RST, 0);
     dev_gpo_set(dev, IGPO_LED, 0);
@@ -1346,53 +1695,208 @@ int _usdr_gain_clamp(int gain, int gain_min, int gain_max)
     return gain;
 }
 
+// TX VGA2 within what the device allows
+static int _usdr_tx_vga2_set(usdr_dev_t *d, int gain, int* actual)
+{
+    int ngain = _usdr_gain_clamp(gain, GAIN_TX_VGA2_MIN, d->tx_gain_max);
+    if (gain > ngain && d->tx_gain_max < GAIN_TX_VGA2_MAX) {
+        USDR_LOG("UDEV", USDR_LOG_WARNING, "%s: TX gain %d is limited to %d; the device parameter `txhighgain` allows up to %d at a much higher supply power\n",
+                 lowlevel_get_devname(d->base.dev), gain, ngain, GAIN_TX_VGA2_MAX);
+    }
+
+    if (actual) {
+        *actual = ngain;
+    }
+    return lms6002d_set_txvga2_gain(&d->lms, ngain);
+}
+
+// Set what the uSDR Pro front end plans for the TX gain or level asked for, at the TX frequency
+// and on the RFIC output in use. Nothing to do in the manual mode and before the TX frequency is set
+static int _usdr_tx_level_apply(usdr_dev_t *d)
+{
+    usdr_pro_fe_tx_plan_t plan;
+    unsigned rfic_gain = 0;
+    unsigned actual_gain = 0;
+    int actual_level = 0;
+    bool power = (d->tx_level_mode == USDR_TX_LEVEL_POWER);
+    bool rfic_first;
+    int res;
+
+    if (!d->has_pro_fe || d->tx_level_mode == USDR_TX_LEVEL_MANUAL || d->tx_lo == 0)
+        return 0;
+
+    res = power ? usdr_pro_fe_tx_power_plan(&d->pro_fe, d->tx_lo, 10 * d->tx_level_req, d->tx_gain_max, &plan) :
+                  usdr_pro_fe_tx_gain_plan(&d->pro_fe, d->tx_lo, d->tx_level_req, d->tx_gain_max, &plan);
+    if (res)
+        return res;
+
+    // With the second PA about to come on the RFIC gain goes first, and after the front end
+    // otherwise: the level stays at or below the wanted one in between
+    rfic_first = plan.pa2 && !d->pro_fe.tx_act_pa2;
+    if (rfic_first) {
+        res = lms6002d_set_txvga2_gain(&d->lms, plan.rfic_gain);
+    }
+
+    res = res ? res :
+          power ? usdr_pro_fe_tx_power_set(&d->pro_fe, d->tx_lo, 10 * d->tx_level_req, d->tx_gain_max, &rfic_gain, &actual_level) :
+                  usdr_pro_fe_tx_gain_set(&d->pro_fe, d->tx_lo, d->tx_level_req, d->tx_gain_max, &rfic_gain, &actual_gain);
+
+    if (!rfic_first) {
+        res = res ? res : lms6002d_set_txvga2_gain(&d->lms, rfic_gain);
+    }
+
+    d->tx_level_actual = power ? (actual_level + (actual_level >= 0 ? 5 : -5)) / 10 : (int)actual_gain;
+    return res;
+}
+
+int usdr_rfic_set_tx_power(struct usdr_dev *d, int level_dbm, int* actual_dbm)
+{
+    int res;
+
+    if (!d->has_pro_fe)
+        return -ENODEV;
+
+    d->tx_level_mode = USDR_TX_LEVEL_POWER;
+    d->tx_level_req = _usdr_gain_clamp(level_dbm, -200, 100);
+    d->tx_level_actual = d->tx_level_req;
+
+    // Before the TX frequency is set the level is kept and planned with the frequency
+    res = _usdr_tx_level_apply(d);
+    if (actual_dbm) {
+        *actual_dbm = d->tx_level_actual;
+    }
+    return res;
+}
+
+// GAIN_RX_AUTO of the RFIC: its LNA steps, then VGA1, then VGA2A. hold is the dB of VGA1 kept before each LNA
+// step: after a step VGA1 is at hold or over, so that the LNA does not compress before the ADC is at -6 dBFS
+static int _usdr_rx_auto_rfic(usdr_dev_t *d, int gain, unsigned hold, int* actualgain)
+{
+    unsigned dlna1, dlna2, step1, step12;
+    int ngain, actual;
+    int8_t val;
+    int res;
+
+    _usdr_rx_lna_steps(d, &dlna1, &dlna2);
+    step1 = (dlna1 + 5) / 10;
+    step12 = (dlna1 + dlna2 + 5) / 10;
+    ngain = _usdr_gain_clamp(gain, GAIN_RX_AUTO_MIN, GAIN_RX_AUTO_MAX);
+
+    if (ngain >= (int)(step12 + hold)) {
+        d->rx_lna = 2;
+        ngain -= step12;
+        actual = step12;
+    } else if (ngain >= (int)(step1 + hold)) {
+        d->rx_lna = 1;
+        ngain -= step1;
+        actual = step1;
+    } else {
+        d->rx_lna = 0;
+        actual = 0;
+    }
+
+    // VGA1 to its top first (25 dB over its 5 dB minimum), then VGA2A in its 3 dB codes
+    if (ngain > 25) {
+        d->rx_vga2a = (ngain - 25 + 2) / 3;
+        if (d->rx_vga2a > GAIN_RX_VGA2_MAX / 3)
+            d->rx_vga2a = GAIN_RX_VGA2_MAX / 3;
+        d->rx_vga1 = ngain - 3 * d->rx_vga2a;
+        if (d->rx_vga1 > 25)
+            d->rx_vga1 = 25;
+    } else {
+        d->rx_vga2a = 0;
+        d->rx_vga1 = ngain;
+    }
+
+    actual += d->rx_vga1 + 3 * d->rx_vga2a;
+    d->rx_vga2b = 0;
+
+    res = lms6002d_set_rxlna_gain(&d->lms, _usdr_rx_lna_code(d, d->rx_lna));
+    val = _lms6002d_rxvga1_db_to_int(GAIN_RX_VGA1_MIN + d->rx_vga1);
+    res = res ? res : lms6002d_set_rxvga1_gain(&d->lms, val);
+    res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
+
+    USDR_LOG("UDEV", USDR_LOG_INFO, "RX_GAIN: LNA=%d VGA1=%d VGA2A=%d  [%d / %d hold %d] ACTUAL=%d\n",
+             d->rx_lna, d->rx_vga1, d->rx_vga2a, dlna1, dlna2, hold, actual);
+    *actualgain = actual;
+    return res;
+}
+
+// Set the RX auto gain asked for at the RX frequency and on the RFIC input in use, again whenever they change.
+// Without the Pro front end, with a fixed front end input (RX_PATH.IN not AUTO) and before the RX frequency is set
+// the RFIC alone takes it, with the hold of its LNA steps for that frequency (_usdr_rx_lna_hold()). Otherwise
+// planned with the Pro front end: the front end takes the input and the attenuator, the RFIC the rest with the
+// hold of the plan. When the front end setting has more gain than the one in use the RFIC goes first, and after
+// it otherwise, so that the gain does not pass the wanted one in between
+static int _usdr_rx_gain_apply(usdr_dev_t *d)
+{
+    usdr_pro_fe_rx_gain_plan_t plan;
+    unsigned rfic_rx;
+    int rfic_actual = 0;
+    bool rfic_first;
+    int res;
+
+    if (!d->rx_gain_auto)
+        return 0;
+
+    if (!d->has_pro_fe || !usdr_pro_fe_rx_gain_owned(&d->pro_fe) || d->rx_lo == 0) {
+        res = _usdr_rx_auto_rfic(d, d->rx_gain_req, _usdr_rx_lna_hold(d), &rfic_actual);
+        d->rx_gain_actual = rfic_actual;
+        return res;
+    }
+
+    rfic_rx = (d->rx_rfic_lna == RXPATH_LNA3) ? USDR_PRO_FE_RFIC_RX_L :
+              (d->rx_rfic_lna == RXPATH_LNA2) ? USDR_PRO_FE_RFIC_RX_H : USDR_PRO_FE_RFIC_RX_W;
+    res = usdr_pro_fe_rx_gain_plan(&d->pro_fe, d->rx_lo, rfic_rx, d->rx_gain_req, &plan);
+    if (res)
+        return res;
+
+    rfic_first = plan.fe_gain > d->rx_fe_gain;
+    if (rfic_first) {
+        res = _usdr_rx_auto_rfic(d, plan.rfic_gain, plan.rfic_hold, &rfic_actual);
+    }
+    res = res ? res : usdr_pro_fe_rx_gain_set(&d->pro_fe, &plan);
+    if (!rfic_first) {
+        res = res ? res : _usdr_rx_auto_rfic(d, plan.rfic_gain, plan.rfic_hold, &rfic_actual);
+    }
+    if (res)
+        return res;
+
+    d->rx_fe_gain = plan.fe_gain;
+    d->rx_gain_actual = (plan.fe_gain + 10 * rfic_actual + 5) / 10;
+    return 0;
+}
+
 int usdr_rfic_set_gain(struct usdr_dev *d,
                        unsigned gain_type,
                        int gain,
                        int *actualgain)
 {
     int res;
-    int ngain, actual;
+    int ngain;
     int8_t val;
-    unsigned dlna1, dlna2;
+
+    switch (gain_type) {
+    case GAIN_RX_LNA:
+    case GAIN_RX_VGA1:
+    case GAIN_RX_VGA2:
+    case GAIN_RX_VGA2A:
+    case GAIN_RX_VGA2B:
+        // A gain of its own for one RFIC stage: the RX auto gain is not planned again with the frequency.
+        // The front end keeps the input and attenuator it has
+        d->rx_gain_auto = false;
+        break;
+    }
 
     switch (gain_type) {
     case GAIN_RX_AUTO:
-        _interpolate_lan_gains(d->rx_lo / 1000000, &dlna1, &dlna2);
-        ngain = _usdr_gain_clamp(gain, GAIN_RX_AUTO_MIN, GAIN_RX_AUTO_MAX);
-
-        if (ngain >= (dlna1 + dlna2 + 5) / 10) {
-            d->rx_lna = 2;
-            ngain -= (dlna1 + dlna2 + 5) / 10;
-            actual = (dlna1 + dlna2 + 5) / 10;
-        } else if (ngain >= (dlna1 + 5) / 10) {
-            d->rx_lna = 1;
-            ngain -= (dlna1 + 5) / 10;
-            actual = (dlna1 + 5) / 10;
-        } else {
-            d->rx_lna = 0;
-            actual = 0;
-        }
-
-        if (ngain > 25) {
-            d->rx_vga2a = ((ngain - 25) + 5) / 6;
-            d->rx_vga1 = ngain - 6 * d->rx_vga2a;
-        } else {
-            d->rx_vga2a = 0;
-            d->rx_vga1 = ngain;
-        }
-
-        actual += d->rx_vga1 + 6 * d->rx_vga2a;
-        d->rx_vga2b = 0;
-
-        res = lms6002d_set_rxlna_gain(&d->lms, 1 + d->rx_lna);
-        val = _lms6002d_rxvga1_db_to_int(GAIN_RX_VGA1_MIN + d->rx_vga1);
-        res = res ? res : lms6002d_set_rxvga1_gain(&d->lms, val);
-        res = res ? res : lms6002d_set_rxvga2ab_gain(&d->lms, d->rx_vga2a, d->rx_vga2b);
-
-        USDR_LOG("UDEV", USDR_LOG_INFO, "RX_GAIN: LNA=%d VGA1=%d VGA2A=%d  [%d / %d] ACTUAL=%d\n",
-                 d->rx_lna, d->rx_vga1, d->rx_vga2a, dlna1, dlna2, actual);
-        ngain = actual;
+        // Set again with the RX frequency and input (_usdr_rx_gain_apply()). With the uSDR Pro front end one
+        // scale over the front end and the RFIC, from the attenuator at 18 dB with the RFIC at 0
+        // (usdr_pro_fe_rx_gain_plan()); without it the RFIC's
+        d->rx_gain_auto = true;
+        d->rx_gain_req = _usdr_gain_clamp(gain, 0, 255);
+        res = _usdr_rx_gain_apply(d);
+        ngain = d->rx_gain_actual;
         break;
 
     case GAIN_RX_LNA:
@@ -1400,6 +1904,10 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
             ngain = GAIN_RX_LNA_MAX;
             val = RXLNAGAIN_MAX;
         } else if (gain >=  GAIN_RX_LNA_MID) {
+            ngain = GAIN_RX_LNA_MID;
+            val = RXLNAGAIN_MID;
+        } else if (d->rx_rfic_lna == RXPATH_LNA3) {
+            // LNA3 has no bypass: G_LNA 01 would give it its full gain, mid is its lowest
             ngain = GAIN_RX_LNA_MID;
             val = RXLNAGAIN_MID;
         } else {
@@ -1442,9 +1950,25 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
         break;
 
     case GAIN_TX_AUTO:
+        if (d->has_pro_fe) {
+            // With the uSDR Pro front end it is a gain over the lowest level at the TX frequency:
+            // the front end takes the second PA and leaves the rest to TX VGA2
+            d->tx_level_mode = USDR_TX_LEVEL_GAIN;
+            d->tx_level_req = _usdr_gain_clamp(gain, 0, 200);
+
+            if (d->tx_lo == 0) {
+                // No TX frequency to plan at yet, it is planned with the frequency
+                res = _usdr_tx_vga2_set(d, d->tx_level_req, &ngain);
+            } else {
+                res = _usdr_tx_level_apply(d);
+                ngain = d->tx_level_actual;
+            }
+            break;
+        }
+        // fallthrough
     case GAIN_TX_VGA2:
-        ngain = _usdr_gain_clamp(gain, GAIN_TX_VGA2_MIN, GAIN_TX_VGA2_MAX);
-        res = lms6002d_set_txvga2_gain(&d->lms, ngain);
+        d->tx_level_mode = USDR_TX_LEVEL_MANUAL;
+        res = _usdr_tx_vga2_set(d, gain, &ngain);
         break;
 
     default:
@@ -1516,7 +2040,7 @@ int usdr_set_rx_port_switch(struct usdr_dev *d, unsigned path)
     int res = 0;
     bool mixer_en = (path >> 1) ? true : false;
     res = (res) ? res : dev_gpo_set(d->base.dev, IGPO_RXSW, path & 1);
-    res = (res) ? res : dev_gpo_set(d->base.dev, IGPO_RXMIX_EN, path >> 1);
+    res = (res) ? res : _usdr_rx_mixer_en(d, mixer_en);
 
     if (mixer_en != d->mexir_en) {
         d->mexir_en = mixer_en;
@@ -1640,6 +2164,11 @@ int usdr_set_corr_param(usdr_dev_t* d, int channel, int corr_type, int value)
     return 0;
 }
 
+// Codes of the digital TX DC correction (usdr_tx_dccorr()) for one LSB of the DAC: the FPGA adds the
+// correction 3 bits below the LSB of the 12 bit DAC sample and truncates the sum, so with the TX idle the DC
+// changes every 8 codes only
+#define USDR_TX_DCCORR_STEP 8
+
 static
 int usdrcal_set_corr_param(void* param, int channel, int corr_type, int value)
 {
@@ -1651,9 +2180,42 @@ static
 int usdrcal_do_meas_nco_avg(void* param, int channel, unsigned logduration, int* func)
 {
     usdr_dev_t *d = (usdr_dev_t *)param;
-    unsigned acc_idx = 1; //TODO: FIXME: !!!!!!!!!!!!!!!!!!!
+    // 65536 samples for every unit; the 32 bit sums of the estimator take 15 units of full scale samples at most
+    unsigned acc_idx = 1u << ((logduration > 3) ? 3 : logduration);
+    double i, q;
+    int res = phy_do_meas_nco_mean(d->lms.dev, REG_CFG_PHY_0, channel, acc_idx, &i, &q);
+    if (res)
+        return res;
 
-    return phy_do_meas_nco_avg(d->lms.dev, REG_CFG_PHY_0, 32767, channel, acc_idx, func);
+    *func = phy_dc_estim_dbfs(i - d->cal_meas_offset[0], q - d->cal_meas_offset[1], 32767);
+    USDR_LL_LOG(d->lms.dev, "LMS6", USDR_LOG_INFO, "MEAS[%d] = %.3f\n", channel, *func / 1e3);
+    return 0;
+}
+
+// The DC estimator reads its samples after rounding, which leaves an offset at 0 Hz, where the NCO puts what is
+// measured: (-0.5, -0.5) LSB, -93 dBFS, on the FPGA of 2026-12. Through the TX loopback of the uSDR Pro front end
+// the TX LO leakage of one LSB of the DAC is -80 to -100 dBFS, so the offset is taken off. It is read with the
+// TX idle and the RX tuned as calibrate_txlo_grid() tunes it, with the NCO at a frequency with no signal at it:
+// not the leakage at +off, its image at -off, nor the RX DC
+static int _usdr_cal_meas_offset(usdr_dev_t *d, const struct calibrate_ops* cops)
+{
+    int32_t freqoff = (((int64_t)cops->rxsamplerate * cops->rxtxlo_frac) >> 31);
+    double i, q;
+    int res = 0;
+
+    d->cal_meas_offset[0] = d->cal_meas_offset[1] = 0;
+    res = res ? res : usdr_tx_gen_set(d, true, 0x3, 0, 0);
+    res = res ? res : lms6002d_tune_pll(&d->lms, false, (unsigned)cops->txfrequency - freqoff);
+    res = res ? res : _usdr_set_nco(d, true, cops->channel, 1.5 * freqoff);
+    res = res ? res : phy_do_meas_nco_mean(d->lms.dev, REG_CFG_PHY_0, cops->channel, 8, &i, &q);
+    if (res)
+        return res;
+
+    d->cal_meas_offset[0] = i;
+    d->cal_meas_offset[1] = q;
+    USDR_LL_LOG(d->lms.dev, "LMS6", USDR_LOG_WARNING, "CAL: DC estimator offset I=%.3f Q=%.3f LSB (%.1f dBFS)\n",
+                i, q, phy_dc_estim_dbfs(i, q, 32767) / 1e3);
+    return 0;
 }
 
 static
@@ -1662,7 +2224,8 @@ int usdrcal_set_tx_testsig(void* param, int channel, int32_t freqoffset, unsigne
     usdr_dev_t *d = (usdr_dev_t *)param;
     int res = 0;
     int clamp_pwr = (pwr > 30000) ? 30000 : pwr;
-    res = res ? res : usdr_tx_gen_set(d, pwr == 0 ? false : true, 0x3, clamp_pwr, 0);
+    // pwr 0 is the TX idle: the generator on, sending zeros
+    res = res ? res : usdr_tx_gen_set(d, true, 0x3, clamp_pwr, 0);
     res = res ? res : _usdr_set_nco(d, false, 0, freqoffset);
     res = res ? res : _usdr_set_nco(d, false, 1, freqoffset);
     return res;
@@ -1727,12 +2290,30 @@ int usdrcal_init_calibrate(usdr_dev_t *d, struct calibrate_ops* ops, unsigned ch
     return 0;
 }
 
+// The TX loopback of the Pro front end off, the RX path selected before back, also after a failure
+static int _usdr_cal_fe_txlb_off(usdr_dev_t *d, unsigned rfe_gain_lna_sel)
+{
+    int res = usdr_pro_fe_cal_txlb_set(&d->pro_fe, false, 0, NULL);
+    int res_path = lms6002d_set_rx_path(&d->lms, rfe_gain_lna_sel);
+    if (res == -EINVAL) {
+        res = 0; // It was not on
+    }
+    return res ? res : res_path;
+}
+
 int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
 {
     int res = 0;
     struct calibrate_ops cops;
     lldev_t dev = d->lms.dev;
     bool externallb = ((param & USDR_CAL_EXT_FB) == USDR_CAL_EXT_FB);
+    // The TX calibration of a uSDR Pro takes the loopback of its front end, behind the PAs, unless the RFIC
+    // loopback is asked for (USDR_CAL_INT_FB). That of the RFIC is ahead of the PAs, with its own PA off.
+    // Measured on one board (2026-12-19), TX idle, 250..3800 MHz: the front end loopback leaves the TX LO
+    // leakage at -59 dBc (median), within 3 dB of the best correction code at 24 of 37 frequencies; the RFIC
+    // one at -53 dBc, -36 dBc at 3.7 GHz. At some frequencies (300, 800, 1600 MHz) the front end loopback sees
+    // TX LO by another path too, and its null is 2..3 DAC LSB off that at the antenna
+    bool fe_lb = d->has_pro_fe && !externallb && ((param & USDR_CAL_INT_FB) != USDR_CAL_INT_FB);
     bool norestore = false;
     bool usedualtx = ((param & USDR_CAL_DUAL_RXLO) == USDR_CAL_DUAL_RXLO);
 
@@ -1819,7 +2400,18 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             res = res ? res : lms6002d_tune_pll(&d->lms, true, cops.txfrequency);
         }
 
-        if (!externallb) {
+        if (fe_lb) {
+            // The loopback of the Pro front end: the TX output behind the PAs, through the RX filter
+            // for the TX frequency, to the RFIC input that filter ends at
+            unsigned fe_rx = USDR_PRO_FE_RFIC_RX_W;
+            // txfrequency is an int, over 2^31 Hz it is negative: unsigned, not sign extended
+            res = res ? res : usdr_pro_fe_cal_txlb_set(&d->pro_fe, true, (unsigned)cops.txfrequency, &fe_rx);
+            res = res ? res : lms6002d_set_rx_path(&d->lms, fe_rx == USDR_PRO_FE_RFIC_RX_H ? RXPATH_LNA2 : RXPATH_LNA1);
+            if (res) {
+                _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                return res;
+            }
+        } else if (!externallb) {
             unsigned lb_path = 1; // TODO select RX path for LB
             res = res ? res : lms6002d_set_rx_path(&d->lms, lb_path);
             res = res ? res : lms6002d_rf_loopback_en(&d->lms);
@@ -1837,15 +2429,23 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
                 res = (res) ? res : calibrate_txlo(&cops);
                 if (res) {
                     USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO first stage failed: res=%d\n", res);
+                    if (fe_lb) {
+                        _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                    }
                     return res;
                 }
                 fst_i = cops.i;
                 fst_q = cops.q;
             }
             d->cal_txlo_dig = true;
-            res = (res) ? res : calibrate_txlo(&cops);
+            res = (res) ? res : _usdr_cal_meas_offset(d, &cops);
+            res = (res) ? res : calibrate_txlo_grid(&cops, USDR_TX_DCCORR_STEP);
+            d->cal_meas_offset[0] = d->cal_meas_offset[1] = 0;
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXLO failed: res=%d\n", res);
+                if (fe_lb) {
+                    _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                }
                 return res;
             }
             if (usedualtx) {
@@ -1870,6 +2470,9 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             res = res ? res : lms6002d_set_txvga1_gain(&d->lms, old_txvga1);
             if (res) {
                 USDR_LL_LOG(dev, "LMS6", USDR_LOG_WARNING, " TXIQIMB failed: res=%d\n", res);
+                if (fe_lb) {
+                    _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                }
                 return res;
             }
             if (sarray) {
@@ -1894,7 +2497,10 @@ int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
             } else {
                 res = res ? res : lms6002d_disable_pll(&d->lms, false);
             }
-            if (!externallb) {
+            if (fe_lb) {
+                int res_lb = _usdr_cal_fe_txlb_off(d, rfe_gain_lna_sel);
+                res = res ? res : res_lb;
+            } else if (!externallb) {
                 res = res ? res : lms6002d_set_rx_path(&d->lms, rfe_gain_lna_sel);
                 res = res ? res : lms6002d_rf_loopback_dis(&d->lms);
             }

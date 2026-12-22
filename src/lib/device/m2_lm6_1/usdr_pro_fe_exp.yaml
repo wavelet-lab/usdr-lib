@@ -1,0 +1,216 @@
+# Copyright (c) 2023-2026 Wavelet Lab
+# SPDX-License-Identifier: MIT
+
+# Register desc and visual map
+#
+# Every switch of the front end on its own. A write goes to the chip as it is
+# and a read comes from the chip. Nothing checks that the switches make up a
+# path; the user friendly registers (usdr_pro_fe_usr.yaml) set all of them again
+# when a path is selected there or the RFIC input changes.
+name:         USDR_PRO_FE_EXP
+desc:         uSDR Pro front end switches
+revision:     "0.0.1"
+processors:   [ c ]
+bus:
+    type: VIRTUAL
+    usdr_path: /debug/hw/usdr_pro_fe_exp/0/reg
+    wr_mask: 0x80000000
+addr_width:   8
+data_width:   24
+# page_prefix:  True
+field_prefix: [ RegName ]
+field_macros: True
+
+# BGS12WN6: CTRL low is RFIN - RF1, CTRL high is RFIN - RF2
+x-rx-sel-lna-opts: &rx-sel-lna-opts
+    0b0: RF1_LNA
+    0b1: RF2_ATT
+
+x-rx-sel-lf-opts: &rx-sel-lf-opts
+    0b0: RF1_HF
+    0b1: RF2_LF
+
+# BGS13SN8, value is { V2, V1 }
+x-rx-sel-hf-opts: &rx-sel-hf-opts
+    0b00: ISOLATION
+    0b01: RF1_ATT
+    0b10: RF2_TXLB
+    0b11: RF3_LNA
+
+x-rx-band2-opts: &rx-band2-opts
+    0b00: ISOLATION
+    0b01: RF1_BAND8
+    0b10: RF2_BYPASS_HI
+    0b11: RF3_BAND10
+
+# SKY13638-700LF MODE_CTRL. The values that close two ports at once are not
+# listed, they can be written as numbers
+x-rx-fb-in-opts: &rx-fb-in-opts
+    0x00: ISOLATION
+    0x02: TRX1_BAND3
+    0x0a: TRX2_BYPASS_LOW
+    0x0e: TRX3_BAND5
+    0x0b: TRX4_BAND2
+    0x01: TRX5_BAND1
+    0x09: TRX6_BAND10
+    0x06: TRX7_BYPASS_HI
+    0x04: TRX8_NC
+    0x0c: TRX9_BAND4_BAND7
+    0x08: TRX10_BAND6_BAND8
+
+x-rx-fb-out-opts: &rx-fb-out-opts
+    0x00: ISOLATION
+    0x02: TRX1_BAND6
+    0x0a: TRX2_BAND7
+    0x0e: TRX3_BAND4
+    0x0b: TRX4_NC
+    0x01: TRX5_NC
+    0x09: TRX6_BAND1
+    0x06: TRX7_BAND2
+    0x04: TRX8_BAND5
+    0x0c: TRX9_BYPASS_LOW
+    0x08: TRX10_BAND3
+
+# BGSX22G5A10: CTRL low is RF1 - RF2 and RF3 - RF4, CTRL high is RF1 - RF4 and
+# RF3 - RF2. RF2 is the low band output of the LMS6002 and RF4 the high band one
+# after PA1; RF1 goes straight to the final switch and RF3 through PA2
+x-tx-band-switch-opts: &tx-band-switch-opts
+    0b0: LOW_DIRECT_HIGH_PA2
+    0b1: HIGH_DIRECT_LOW_PA2
+
+x-tx-pa1-dis-opts: &tx-pa1-dis-opts
+    0b0: ENABLE
+    0b1: DISABLE
+
+# One line for PA2 and for the final switch BGS12WN6 behind it: low is PA2 on
+# and the switch on RF1 from PA2, high is PA2 off and the switch on RF2
+x-tx-sel-pa2-dis-opts: &tx-sel-pa2-dis-opts
+    0b0: PA2
+    0b1: DIRECT
+
+x-tx-fb-in-opts: &tx-fb-in-opts
+    0x00: ISOLATION
+    0x02: TRX1_BYPASS
+    0x0a: TRX2_Z3
+    0x0e: TRX3_Z1
+    0x0b: TRX4_Z4
+    0x01: TRX5_LOOPBACK
+    0x09: TRX6_Z2
+    0x06: TRX7_B1
+    0x04: TRX8_B5
+    0x0c: TRX9_B3
+    0x08: TRX10_Z6
+
+x-tx-fb-out-opts: &tx-fb-out-opts
+    0x00: ISOLATION
+    0x02: TRX1_Z6
+    0x0a: TRX2_B3
+    0x0e: TRX3_B5
+    0x0b: TRX4_Z2
+    0x01: TRX5_B1
+    0x09: TRX6_NC
+    0x06: TRX7_Z4
+    0x04: TRX8_Z1
+    0x0c: TRX9_Z3
+    0x08: TRX10_BYPASS
+
+pages:
+  - name: RX
+    regs:
+#
+#     Output port of the PCAL6408A GPIO expander. P1 and P7 are not driven
+#
+      - addr: 0x00
+        name: RX_GPIO
+        fields:
+          - bits: "0"
+            name: SEL_LNA
+            desc: P0, RX_SEL_LNA. Antenna to the LNA or to the attenuator
+            opts: *rx-sel-lna-opts
+#
+          - bits: "2"
+            name: SEL_LF
+            desc: P2, RX_SEL_LF. Attenuator output to the combining switch or to the up-converter mixer
+            opts: *rx-sel-lf-opts
+#
+          - bits: "3,6"
+            name: SEL_HF
+            desc: P3 RX_SEL_HF_V2, P6 RX_SEL_HF_V1. Combining switch in front of the RX filter bank
+            opts: *rx-sel-hf-opts
+#
+          - bits: "4,5"
+            name: BAND2
+            desc: P4 RX_BAND2_V2, P5 RX_BAND2_V1. Filter bank outputs to the RF_H input of the LMS6002
+            opts: *rx-band2-opts
+#
+      - addr: 0x01
+        name: RX_FB_IN
+        fields:
+          - bits: "6:0"
+            name: SW
+            desc: RX filter bank input switch, SKY13638 on RFFE bus 3
+            opts: *rx-fb-in-opts
+#
+      - addr: 0x02
+        name: RX_FB_OUT
+        fields:
+          - bits: "6:0"
+            name: SW
+            desc: RX filter bank output switch to the RF_W input of the LMS6002, SKY13638 on RFFE bus 2
+            opts: *rx-fb-out-opts
+
+#
+#     Control lines of the QPC3223 step attenuator, on the RXSW and TXSW pins
+#     of the FPGA (IGPO_ATTN_CTRL with its override bit, which the driver
+#     keeps set). The read is what was written
+#
+      - addr: 0x03
+        name: RX_ATTN
+        fields:
+          - bits: "0"
+            name: C1
+            desc: C1, the 6 dB bit. High is the attenuation in
+#
+          - bits: "1"
+            name: C2
+            desc: C2, the 12 dB bit. High is the attenuation in
+
+  - name: TX
+    regs:
+#
+      - addr: 0x10
+        name: TX_FB_IN
+        fields:
+          - bits: "6:0"
+            name: SW
+            desc: TX filter bank input switch, SKY13638 on RFFE bus 1
+            opts: *tx-fb-in-opts
+#
+      - addr: 0x11
+        name: TX_FB_OUT
+        fields:
+          - bits: "6:0"
+            name: SW
+            desc: TX filter bank output switch, SKY13638 on RFFE bus 0
+            opts: *tx-fb-out-opts
+#
+#     Lines of the FPGA in front of the TX filter bank: bits 2:0 of its
+#     IGPO_TXPAFE_CTRL register, whose override bit the driver keeps set
+#
+      - addr: 0x12
+        name: TX_GPIO
+        fields:
+          - bits: "0"
+            name: PA1_DIS
+            desc: gpio[13], TX_PA1_DIS. PA on the high band output of the LMS6002. Read from the pin
+            opts: *tx-pa1-dis-opts
+#
+          - bits: "1"
+            name: BAND_SWITCH
+            desc: gpio[4], TX_BAND_SWITCH. Which output of the LMS6002 goes straight to the final switch and which through PA2. Read from the pin
+            opts: *tx-band-switch-opts
+#
+          - bits: "2"
+            name: SEL_PA2_DIS
+            desc: gpled[1], TX_SEL_PA2_DIS. PA2 and the final switch behind it. The read is what was written, not the pin
+            opts: *tx-sel-pa2-dis-opts

@@ -12,6 +12,7 @@
 #include "../dev_param.h"
 #include "../hw/lms6002d/lms6002d.h"
 #include "../generic_usdr/generic_regs.h"
+#include "usdr_pro_fe.h"
 
 
 enum {
@@ -46,6 +47,21 @@ enum usdrgains {
     GAIN_TX_VGA1,
     GAIN_TX_VGA2,
     GAIN_TX_AUTO,
+};
+
+// TX VGA2 of the LMS6002, dB. Its supply power grows fast at the top (about
+// 500 mW over gain 0 at 22 and 800 mW at 25), so no gain above USDR_TX_GAIN_NORM
+// is set unless the device is created with the `txhighgain` parameter
+enum {
+    USDR_TX_GAIN_NORM = 22,
+    USDR_TX_GAIN_FULL = 25,
+};
+
+// What the TX gain follows
+enum usdr_tx_level_modes {
+    USDR_TX_LEVEL_MANUAL = 0, // TX VGA2 as it was set
+    USDR_TX_LEVEL_GAIN,       // A gain over the lowest level of the uSDR Pro front end
+    USDR_TX_LEVEL_POWER,      // A CW level at the antenna port of the uSDR Pro front end
 };
 
 #define MAX_NCO_STREAMS 2
@@ -108,6 +124,7 @@ struct usdr_dev
 
     uint8_t rx_rfic_path;
     uint8_t rx_rfic_lna;
+    bool rx_lna_tuned;          // LNA1 on its tuned load (RDLINT_LNA, LOBN_MIX), see _usdr_rx_lna_load_update()
     uint8_t tx_rfic_path;
     uint8_t tx_rfic_band;
 
@@ -116,6 +133,13 @@ struct usdr_dev
     uint8_t rx_vga1;
     uint8_t rx_vga2a;
     uint8_t rx_vga2b;
+
+    // RX auto gain: what was asked for, set again at every RX frequency and input (with the uSDR Pro front end
+    // planned over it), until a gain of a single RFIC stage is set
+    bool rx_gain_auto;
+    unsigned rx_gain_req;
+    int rx_gain_actual;
+    int16_t rx_fe_gain;    // Gain of the front end setting in use over its attenuator at 18 dB, 0.1 dB
 
     bool rx_run;
     bool tx_run;
@@ -129,6 +153,8 @@ struct usdr_dev
 
     bool rf_loopback_active;
     bool cal_txlo_dig;
+    // Mean of the samples the DC estimator reads with no signal, I and Q in LSB, taken off every cal reading
+    double cal_meas_offset[2];
 
     unsigned rawsamplerate;
     unsigned rxbb_decim;
@@ -162,6 +188,15 @@ struct usdr_dev
 
     freq_auto_band_map_t cfg_auto_rx[USDR_MAX_RX_BANDS];
     freq_auto_band_map_t cfg_auto_tx[USDR_MAX_TX_BANDS];
+
+    // Front end of the uSDR Pro
+    bool has_pro_fe;
+    usdr_pro_fe_t pro_fe;
+
+    uint8_t tx_gain_max;   // Highest TX VGA2 gain that is set, USDR_TX_GAIN_NORM or USDR_TX_GAIN_FULL
+    uint8_t tx_level_mode; // One of enum usdr_tx_level_modes
+    int tx_level_req;      // The gain (dB) or the level (dBm) asked for in tx_level_mode
+    int tx_level_actual;   // What the front end expects to give for it, same unit
 };
 typedef struct usdr_dev usdr_dev_t;
 
@@ -211,8 +246,14 @@ int usdr_rfic_set_gain(struct usdr_dev *d,
                        int gain,
                        int *actualgain);
 
+// Level of a CW tone at the TX antenna port, dBm. The uSDR Pro front end picks its second PA
+// and the TX gain of the RFIC for it and keeps to it when the TX frequency or the RFIC output
+// changes; -ENODEV on a board without that front end. actual_dbm is the level expected
+int usdr_rfic_set_tx_power(struct usdr_dev *d, int level_dbm, int* actual_dbm);
+
 int usdr_ctor(lldev_t dev, subdev_t sub, struct usdr_dev *d);
-int usdr_init(struct usdr_dev *d, int ext_clk, unsigned int ext_fref);
+// pro_fe_params is the `usdrprofe` device parameter for the uSDR Pro front end, NULL for its defaults
+int usdr_init(struct usdr_dev *d, int ext_clk, unsigned int ext_fref, const char* pro_fe_params);
 
 int usdr_dtor(struct usdr_dev *d);
 
@@ -237,6 +278,7 @@ enum {
     USDR_CAL_EXT_FB = 256,
     USDR_CAL_COARSE_1 = 512,
     USDR_CAL_COARSE_2 = 1024,
+    USDR_CAL_INT_FB = 2048,     // The loopback of the RFIC for the TX calibration also with the uSDR Pro front end
 };
 int usdr_calibrate(usdr_dev_t *d, unsigned channel, unsigned param, int* sarray);
 
