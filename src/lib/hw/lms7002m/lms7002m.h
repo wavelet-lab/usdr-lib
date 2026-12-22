@@ -265,7 +265,7 @@ int lms7002m_rfe_path(lms7002m_state_t* m, lms7002m_rfe_path_t p, lms7002m_rfe_m
 // Powers the RX quadrature generator (the LO divider by two) of the selected channel(s) off and on. It comes back
 // in either of its two states: the signal of the channel keeps its phase or turns by 180 degrees. With both
 // channels selected the LO is held at the output divider of the SXR meanwhile and both generators are switched in
-// the same SPI write
+// the same SPI write. The rest of RFE_0x010C is written as lms7002m_rfe_path() writes it, from the state
 int lms7002m_rfe_qgen_restart(lms7002m_state_t* m);
 
 enum lms7002m_rfe_gain {

@@ -981,6 +981,23 @@ static int _lms7002m_chan_reg_upd(lms7002m_state_t* m, uint16_t addr, uint16_t m
     return res ? res : res2;
 }
 
+// The registers below aren't read back: the write word of channel i is made from the state, the same in every
+// function that writes the register
+
+// RFE_0x010C: power downs and enable of the RFE blocks
+static uint32_t _lms7002m_rfe_pd_reg(const lms7002m_state_t* m, unsigned i)
+{
+    return MAKE_LMS7002M_RFE_0x010C(8, 8,
+                                    m->rfe[i].en && (m->rfe[i].lb ? 1 : 0),
+                                    m->rfe[i].en && m->rfe[i].lb && (m->rfe[i].path == RFE_LNAW || m->rfe[i].path == RFE_LNAH ? 0 : 1),
+                                    m->rfe[i].en && m->rfe[i].lb && (m->rfe[i].path == RFE_LNAL ? 0 : 1),
+                                    !m->rfe[i].en,
+                                    !m->rfe[i].en,
+                                    1,
+                                    !m->rfe[i].en,
+                                    m->rfe[i].en);
+}
+
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxaen, bool rxben, bool txaen, bool txben)
 {
     // The sense of the TX comparators depends on the TBB filter in use. With the wrong
@@ -1497,15 +1514,7 @@ int lms7002m_rfe_path(lms7002m_state_t* m, lms7002m_rfe_path_t p, lms7002m_rfe_m
         SET_LMS7002M_LML_0X0020_MAC(mac, i + 1);
         regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac);
         regs[j++] = MAKE_LMS7002M_REG_WR(SXX_0x0124, m->reg_en_dir[i]);
-        regs[j++] = MAKE_LMS7002M_RFE_0x010C(8, 8,
-                                             m->rfe[i].en && (m->rfe[i].lb ? 1 : 0),
-                                             m->rfe[i].en && m->rfe[i].lb && (m->rfe[i].path == RFE_LNAW || m->rfe[i].path == RFE_LNAH ? 0 : 1),
-                                             m->rfe[i].en && m->rfe[i].lb && (m->rfe[i].path == RFE_LNAL ? 0 : 1),
-                                             !m->rfe[i].en,
-                                             !m->rfe[i].en,
-                                             1,
-                                             !m->rfe[i].en,
-                                             m->rfe[i].en);
+        regs[j++] = _lms7002m_rfe_pd_reg(m, i);
         regs[j++] = MAKE_LMS7002M_RFE_0x010D(m->rfe[i].path,
                                              1,
                                              !m->rfe[i].en || (m->rfe[i].lb && (m->rfe[i].path == RFE_LNAW || m->rfe[i].path == RFE_LNAH ? 0 : 1)),
@@ -1528,17 +1537,20 @@ int lms7002m_rfe_qgen_restart(lms7002m_state_t* m)
     if (mac == LMS7_CH_NONE)
         return -EINVAL;
 
+    // RFE_0x010C of the channels as lms7002m_rfe_path() writes it: with the generator on
+    const uint32_t rfe[2] = { _lms7002m_rfe_pd_reg(m, 0), _lms7002m_rfe_pd_reg(m, 1) };
+
     if (mac != LMS7_CH_AB) {
-        res = res ? res : _lms7002m_chan_reg_upd(m, RFE_0x010C, RFE_0X010C_PD_QGEN_RFE_MSK, RFE_0X010C_PD_QGEN_RFE_MSK);
-        res = res ? res : _lms7002m_chan_reg_upd(m, RFE_0x010C, RFE_0X010C_PD_QGEN_RFE_MSK, 0);
-        return res;
+        // The chip is at the channel already
+        const unsigned i = (mac == LMS7_CH_A) ? 0 : 1;
+        uint32_t regs[] = {
+            rfe[i] | RFE_0X010C_PD_QGEN_RFE_MSK,
+            rfe[i],
+        };
+        return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
     }
 
-    uint16_t rfe[2] = { 0, 0 }, sxr = 0;
-    res = res ? res : lms7002m_mac_set(m, LMS7_CH_A);
-    res = res ? res : lms7002m_spi_rd(m, RFE_0x010C, &rfe[0]);
-    res = res ? res : lms7002m_mac_set(m, LMS7_CH_B);
-    res = res ? res : lms7002m_spi_rd(m, RFE_0x010C, &rfe[1]);
+    uint16_t sxr = 0;
     res = res ? res : lms7002m_mac_set(m, LMS7_CH_A);
     res = res ? res : lms7002m_spi_rd(m, SXX_0x011C, &sxr);
 
@@ -1553,16 +1565,16 @@ int lms7002m_rfe_qgen_restart(lms7002m_state_t* m)
         regs[j++] = MAKE_LMS7002M_REG_WR(SXX_0x011C, sxr | SXX_0X011C_PD_FDIV_MSK);
         if (rfe[0] == rfe[1]) {
             regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac_ab);
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[0] | RFE_0X010C_PD_QGEN_RFE_MSK);
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[0]);
+            regs[j++] = rfe[0] | RFE_0X010C_PD_QGEN_RFE_MSK;
+            regs[j++] = rfe[0];
         } else {
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[0] | RFE_0X010C_PD_QGEN_RFE_MSK);
+            regs[j++] = rfe[0] | RFE_0X010C_PD_QGEN_RFE_MSK;
             regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac_b);
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[1] | RFE_0X010C_PD_QGEN_RFE_MSK);
+            regs[j++] = rfe[1] | RFE_0X010C_PD_QGEN_RFE_MSK;
             regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac_a);
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[0]);
+            regs[j++] = rfe[0];
             regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, mac_b);
-            regs[j++] = MAKE_LMS7002M_REG_WR(RFE_0x010C, rfe[1]);
+            regs[j++] = rfe[1];
         }
         res = lms7002m_spi_post(m, regs, j);
 
