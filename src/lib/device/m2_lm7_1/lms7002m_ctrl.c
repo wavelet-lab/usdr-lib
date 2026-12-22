@@ -812,6 +812,12 @@ void lms7002m_rx_lpf_def(unsigned bw, unsigned lo, unsigned rfe, struct lms7002_
     f->path = (bw > 200e6) ? RBB_BYP : (bw > 20e6) ? RBB_HBF : RBB_LBF;
     f->rfe = (uint8_t)rfe;
     lms7002m_rbb_lpf_def(bw, f->path == RBB_LBF, &f->lad);
+    // The wide end of the high band ladder: RCC_CTL 0 where the TIA isn't what limits the chain. Whole chain at its
+    // widest, TIA 0 dB, bias 12, RCC_CTL 0 against 7: at 920 MHz 3 dB down at 101 / 97 against 99 / 96 MHz with a peak
+    // of 1.1 dB against 2.3 dB. At 2 and 3 GHz, where the TIA rolls off early, the bigger peak of 7 is what holds
+    // the passband up: 81 against 74 MHz and 0.7 against 1.8 dB down at 60 MHz at 2 GHz. So below 1.5 GHz only
+    if (f->path == RBB_HBF && bw >= LMS7002M_RBB_LPFH_WIDE && lo != 0 && lo < 1500000000u)
+        lms7002m_rbb_lpfh_flat_def(bw, &f->lad);
 
     // The TIA pole that goes with a ladder whose corner is at bw, before calibration: 0.72 of the corner of the
     // chain. Without a ladder the TIA is left at its widest

@@ -1986,6 +1986,18 @@ int lms7002m_rbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params)
     return 0;
 }
 
+int lms7002m_rbb_lpfh_flat_def(unsigned bw, lms7002m_lpf_params_t *params)
+{
+    // Measured on xSDR with C_CTL 0 .. 50: with RCC_CTL at 0 the ladder is 6 % wider than at 7 (124 against 117 MHz
+    // at C_CTL 0) and peaks by 3.0 dB under its corner in place of 3.3 .. 4.1 dB; 2 and 4 are in between. Its corner
+    // is at 7500 MHz / (C_CTL + 60) within 1 %, which meets lms7002m_rbb_lpf_def() at 100 MHz
+    int c_ctl_lpfh_rbb = (int)(7500.0e6/bw - 60);
+    params->rcc = 0;
+    params->c = CLAMP(c_ctl_lpfh_rbb, 0, 255);
+    params->r = 16;
+    return 0;
+}
+
 int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tbb_mode_t mode)
 {
     bool en = mode != TBB_MODE_DISABLE;

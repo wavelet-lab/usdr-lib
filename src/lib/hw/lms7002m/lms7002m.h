@@ -351,6 +351,10 @@ int lms7002m_rbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 
 // Calculate default lpf filter parameters before calibration
 int lms7002m_rbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);
+// The high band ladder with RCC_CTL at 0, for bandwidths from LMS7002M_RBB_LPFH_WIDE up, where the formula above has it
+// at 7: a wider ladder with less of a peak
+int lms7002m_rbb_lpfh_flat_def(unsigned bw, lms7002m_lpf_params_t *params);
+#define LMS7002M_RBB_LPFH_WIDE 100000000u
 
 
 // TBB
