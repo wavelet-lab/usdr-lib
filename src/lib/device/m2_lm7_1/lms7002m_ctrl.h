@@ -79,7 +79,7 @@ typedef const lms7002m_lml_map_t (*on_get_lml_portcfg_t)(bool rx, unsigned chs, 
 // The RX filter of a channel: one of the two ladders and the pole of the TIA, which moves with the TIA gain step.
 // The ladders peak by 2 .. 3 dB under their corner and the TIA pole is what takes that down, so the two are set
 // together: the ladder alone is 3 dB down at bw, and the TIA pole is where it makes the whole chain 3 dB down at
-// bw / 1.3 (LMS7002_RX_LPF_CORNER). Up to about 0.6 of that corner the chain is then flat
+// LMS7002_RX_LPF_CORNER(bw), 0.8 of bw. Up to about 0.6 of that corner the chain is then flat
 struct lms7002_rx_lpf {
     unsigned bw;                       // as lms7002m_rbb_bandwidth() takes it; 0: never set
     uint8_t path;                      // lms7002m_rbb_path_t
@@ -95,7 +95,7 @@ enum { LMS7002_RX_LPF_SLOTS = 4 };
 // lower at 2 GHz than at 150 MHz (20 MHz of bandwidth, TIA 0 dB): what loads the TIA input through the mixer goes
 // with the LO frequency
 #define LMS7002_RX_LPF_LO_NEAR(lo, cal_lo)  ((cal_lo) != 0 && (double)(lo) >= 0.9 * (cal_lo) && (double)(lo) <= 1.1 * (cal_lo))
-#define LMS7002_RX_LPF_CORNER(bw)   ((unsigned)((bw) / 1.3))
+#define LMS7002_RX_LPF_CORNER(bw)   LMS7002M_LPF_CORNER(bw)
 // TIA gain steps in the order of lms7002_rx_lpf.tia[], as lms7002m_rfe_gain() takes them
 extern const int16_t lms7002_rx_lpf_tia_gains[3];
 

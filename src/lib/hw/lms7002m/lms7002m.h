@@ -421,6 +421,9 @@ int lms7002m_tbb_path(lms7002m_state_t* m, lms7002m_tbb_path_t path, lms7002m_tb
 
 int lms7002m_tbb_lpf_def(unsigned bw, bool lpf_l, lms7002m_lpf_params_t *params);
 int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
+// Where the analog filters of a bandwidth bw (the sample rate when none is set) are 3 dB down, RX chain and TX
+// baseband alike: 0.8 of it, what the digital decimation and interpolation filters pass
+#define LMS7002M_LPF_CORNER(bw)   ((unsigned)((bw) / 1.25))
 
 // Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);

@@ -3846,7 +3846,7 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param)
 //
 // The RX filter is one of two ladders (low band up to 20 MHz, high band above) and the TIA, a single pole that moves
 // with the TIA gain step. See lms7002_rx_lpf: the ladder alone is brought to 3 dB down at the bandwidth that is set,
-// then the TIA pole of every gain step to where the whole chain is 3 dB down at bandwidth / 1.3, which is what makes
+// then the TIA pole of every gain step to where the whole chain is 3 dB down at 0.8 of the bandwidth, which is what makes
 // the passband flat.
 // The test signal is the one of the RX A / B alignment: the TX DC test signal through the internal RF loopback, so a
 // carrier at the TX LO. The carrier stays where it is and the RX LO is stepped away from it:
