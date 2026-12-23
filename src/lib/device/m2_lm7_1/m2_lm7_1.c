@@ -1053,6 +1053,8 @@ int dev_m2_lm7_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value
             flags |= XSDR_CAL_RXALIGN;
         } else if (strcmp(v, "rxaligncheck") == 0) {
             flags |= XSDR_CAL_RXALIGN | (XSDR_RXALIGN_CHECK << 12);
+        } else if (strcmp(v, "txalign") == 0 || strcmp(v, "txaligncheck") == 0) {
+            return xsdr_tx_align(&d->xdev, strcmp(v, "txaligncheck") == 0 ? XSDR_RXALIGN_CHECK : 0);
         } else if (strcmp(v, "rxlpf") == 0) {
             // Both channels unless one is named
             flags |= XSDR_CAL_RXLPF | (one_chan ? 0 : XSDR_CAL_ALLCH);

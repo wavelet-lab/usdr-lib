@@ -293,6 +293,9 @@ enum {
 };
 // Brings the two RX channels to the same sampling time and LO phase state, see xsdr_ctrl.c
 int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
+// TX A / B alignment (TXTSP pair in time, quadrature generator of TX B) through the RF loopbacks; after the RX one.
+// param: XSDR_RXALIGN_CHECK to measure only
+int xsdr_tx_align(xsdr_dev_t *d, unsigned param);
 
 // Tunes the RX filter of the channels in chmask (bit 0 A, bit 1 B) for the bandwidth that is set, or with check_only
 // measures it; see xsdr_ctrl.c. The result is kept and used whenever that bandwidth is set again

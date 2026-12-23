@@ -324,25 +324,31 @@ int xsdr_phy_load_iqab_check(xsdr_dev_t *d)
     return res;
 }
 
-// Fills the 64 entries pattern generator with a tone, period must divide 64
-static int _xsdr_phy_load_sincos(xsdr_dev_t *d, uint32_t amp, unsigned period)
+// Fills the 64 entries pattern generator with a tone of `cycles` per 64 samples (negative: the other way), amp_a in
+// channel A and amp_b in channel B (0: nothing there)
+static int _xsdr_phy_load_tone(xsdr_dev_t *d, int32_t amp_a, int32_t amp_b, int cycles)
 {
     int res = 0;
     const unsigned P = 64;
     for (unsigned u = 0; u < P; u++) {
         float s, c;
-        float phase = 2 * M_PI * u / period;
+        float phase = 2 * M_PI * cycles * (float)u / P;
         sincosf(phase, &s, &c);
 
-        int32_t i_s = amp * s;
-        int32_t i_c = amp * c;
         // Chane I and Q since we load in reverse order
-        uint32_t data = ((i_s & 0xfff) << 12) | (i_c & 0xfff);
+        const uint32_t data_a = (((int32_t)(amp_a * s) & 0xfff) << 12) | ((int32_t)(amp_a * c) & 0xfff);
+        const uint32_t data_b = (((int32_t)(amp_b * s) & 0xfff) << 12) | ((int32_t)(amp_b * c) & 0xfff);
 
-        res = res ? res : xsdr_phy_tx_reg(d, PHY_REG_IQAB_PSHA, data);
-        res = res ? res : xsdr_phy_tx_reg(d, PHY_REG_IQAB_PSHB, data);
+        res = res ? res : xsdr_phy_tx_reg(d, PHY_REG_IQAB_PSHA, data_a);
+        res = res ? res : xsdr_phy_tx_reg(d, PHY_REG_IQAB_PSHB, data_b);
     }
     return res;
+}
+
+// The same tone in both channels, period must divide 64
+static int _xsdr_phy_load_sincos(xsdr_dev_t *d, uint32_t amp, unsigned period)
+{
+    return _xsdr_phy_load_tone(d, (int32_t)amp, (int32_t)amp, 64 / period);
 }
 
 int xsdr_phy_load_sincos_64(xsdr_dev_t *d, uint32_t amp)
@@ -3845,6 +3851,453 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param)
     if (check_only)
         return 0;
     return ((do_tsp && tsp_alive && !tsp_equal) || (rf && !meas) || (meas && do_time && !time_ok) || (meas && do_quad && !quad_ok)) ? -EIO : 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// TX A / B alignment
+//
+// Measured on xSDR with TX A and TX B into one RX input through a splitter (one RX for both, 80 MSPS): between the two
+// TX at random are
+//  - the quadrature generator of TX B against the one of TX A: 0 or 180 degrees, new at every open, TX retune and
+//    restart of the TX LO buffer of B (lms7002m_trf_lobuf_restart());
+//  - the time, in CGEN periods (1.56 ns at 80 MSPS): new at every open, now and then a whole TXTSP sample off (25 ns
+//    at 40 MS/s). A TXTSP reset of both (_xsdr_txtsp_realign()) gives one of two neighbouring periods only, the same
+//    two whatever the TSP clock delays are, and at 920 MHz not the one nearest to zero; a power cycle of DAC B gives
+//    one within about a TXTSP sample either way of where TX B is, that is what is used here, with the TX sample check
+//    after it. When TX B is more than 3/4 of a sample off, the TXTSP reset of both brings it back first.
+// It is read through the RF loopbacks, TX A into RX A and TX B into RX B, with the RX A / B alignment done before:
+// what RX and the loopbacks add is then the same every time. The tone comes from the FPGA pattern generator, the same
+// samples into both TX. One capture with TX A alone, one with TX B alone and one with both take out what leaks from
+// one loopback into the other RX: with R = RX B over RX A with both sending, LA = RX B over RX A with A alone and
+// LB = RX A over RX B with B alone, TX B over TX A is x = (R - LA) / (1 - R * LB). The tone is at +-c / 64 of LML, one
+// at a time (its own TX image falls on the other): the time from how x turns between the two, the phase where the
+// line through them crosses 0 Hz.
+// LA also tells the state of the RX quadrature generators where the test is taken: it is the leakage reading of the RX
+// A / B alignment, whatever TX B does. The TX quadrature reading is taken against it.
+// Every TX retune draws the quadrature state of TX B again (holding the SXT output while both TX LO buffers restart
+// doesn't help either), so the TX LO stays where it is. When it is within TXAL_INBAND_BINS capture bins of the RX LO
+// (any offset, not a whole number of bins) the tones are taken where they fall and nothing is retuned: the RX
+// quadrature state at the RX LO is put right in the same go, as LA shows it. Further away the RX LO goes TXAL_LO_BINS
+// below the TX LO for the test and back: the RX time alignment stays, but from 1.5 GHz the RX B quadrature state is
+// drawn again at every few RX retunes, and that can't be checked without retuning the TX.
+// It has to be run again after a TX retune. Run it after the RX A / B alignment (xsdr_rx_align), with RX on the input
+// whose internal loopback the TX band feeds (LNAW for band 1, LNAL for band 2)
+enum {
+    TXAL_CYCLES = 4,           // in the 64 entries of the pattern generator: the tone at LML rate / 16
+    TXAL_LO_BINS = 6,          // TX LO above the RX LO for the test when it is out of band: tones at 10 and 2 bins
+    TXAL_INBAND_BINS = 8,      // TX LO this near the RX LO (capture bins): the test is taken without an RX retune
+    TXAL_BAND_BINS = 16,       // the tones within this of the RX LO
+    TXAL_DC_BINS = 3,          // and at least this far from it (RX DC)
+    TXAL_AMP = 1400,           // 12 bit
+    TXAL_CAPS = 16,
+    TXAL_CAPS_QUICK = 4,       // for the search of the time, while it is two CGEN periods off or more
+    TXAL_TRIES = 64,
+    TXAL_AMP_TARGET = 600,     // LSB in the capture
+    TXAL_AMP_MIN = 25,
+    TXAL_AVG = 4,              // readings near the edge of the window: up to this many, averaged
+};
+// What _xsdr_txal_measure() gives when the TX are aligned: TX B against TX A within the CGEN period around the time
+// target, quadrature generators in the state taken as the aligned one. The readings fall on a grid of CGEN periods
+// whose place depends on the LO, and the in-band test reads about 0.4 ns less than the one at the test LO. Measured
+// against the truth (combiner bench, both TX cablings, CGEN 640 MHz): the grid point the target picks is the one
+// nearest to the true zero at 500 / 920 / 1500 / 2000 MHz, which is still -0.45 .. -0.6 ns off (one CGEN period is
+// what the knobs have); in-band it reads -0.32 .. +0.45 ns over these LOs, at the test LO +0.29 .. +0.62, the targets
+// are in the middle of that. A reading is about 0.25 ns rms where the loopbacks are weak (from 1.8 GHz): within
+// TXAL_TIME_EDGE_NS of the edge of the window it is read again
+#define TXAL_TIME_TARGET_NS        (0.05)  // in-band
+#define TXAL_TIME_TARGET_OFFSET_NS (0.45)  // at the test LO
+#define TXAL_TIME_EDGE_NS     (0.35)
+#define TXAL_QUAD_REF_DEG     (0.0)
+
+struct txal_meas {
+    double tau_ns, ph_deg;     // TX B against TX A
+    double amp[2];             // RX A and RX B with both sending, LSB
+    double image_db[2];        // the mixer image of each TX against its tone, dBc
+    double rxq_deg;            // RX B against RX A from TX A alone: the RX quadrature state where the test is taken
+    bool rxq_valid;            // enough of TX A in RX B for it
+    double leak[2][2];         // that ratio at the + and the - tone
+    double leak_amp[2];        // RX B with TX A alone at the + and the - tone, LSB
+};
+
+// The other RX over RX `ref` at `bin` (cycles in RXAL_WORDS, need not be whole: Hann window, so that RX DC a few bins
+// away stays out): the pattern runs on between captures, so only what is in one capture compares; summed over `caps`
+// captures against the power of `ref` (a mean of per capture ratios goes wild when `ref` is the weak one). amp: RX A
+// and RX B
+static int _xsdr_txal_ratio(xsdr_dev_t *d, unsigned caps, unsigned ref, double bin, double image_bin, double r[2], double amp[2], double image[2])
+{
+    int16_t s[4][RXAL_WORDS];
+    double acc[2] = { 0, 0 }, pwr = 1e-9, wc[RXAL_WORDS][2], wi[RXAL_WORDS][2], wsum = 0;
+    for (unsigned n = 0; n < RXAL_WORDS; n++) {
+        const double w = 0.5 - 0.5 * cos(2 * M_PI * n / RXAL_WORDS);
+        const double ang = -2 * M_PI * bin * n / RXAL_WORDS, ang_i = -2 * M_PI * image_bin * n / RXAL_WORDS;
+        wc[n][0] = w * cos(ang);
+        wc[n][1] = w * sin(ang);
+        wi[n][0] = w * cos(ang_i);
+        wi[n][1] = w * sin(ang_i);
+        wsum += w;
+    }
+    amp[0] = amp[1] = image[0] = image[1] = 0;
+    for (unsigned k = 0; k < caps; k++) {
+        double z[2][2] = { { 0, 0 }, { 0, 0 } }, v[2][2] = { { 0, 0 }, { 0, 0 } };
+        int res = _xsdr_rxal_capture(d, RXAL_WORDS, s);
+        if (res)
+            return res;
+        for (unsigned ch = 0; ch < 2; ch++) {
+            for (unsigned n = 0; n < RXAL_WORDS; n++) {
+                const double vi = s[2 * ch][n], vq = s[2 * ch + 1][n];
+                z[ch][0] += vi * wc[n][0] - vq * wc[n][1];
+                z[ch][1] += vi * wc[n][1] + vq * wc[n][0];
+                v[ch][0] += vi * wi[n][0] - vq * wi[n][1];
+                v[ch][1] += vi * wi[n][1] + vq * wi[n][0];
+            }
+            amp[ch] += sqrt(z[ch][0] * z[ch][0] + z[ch][1] * z[ch][1]) / wsum / caps;
+            image[ch] += sqrt(v[ch][0] * v[ch][0] + v[ch][1] * v[ch][1]) / wsum / caps;
+        }
+        const double *a = z[ref], *b = z[ref ^ 1];
+        acc[0] += b[0] * a[0] + b[1] * a[1];
+        acc[1] += b[1] * a[0] - b[0] * a[1];
+        pwr += a[0] * a[0] + a[1] * a[1];
+    }
+    r[0] = acc[0] / pwr;
+    r[1] = acc[1] / pwr;
+    return 0;
+}
+
+struct txal_ctx {
+    struct rxal_ctx al;
+    bool inband;               // the test is taken at the RX LO
+    unsigned rx_lo;            // RX LO of the test, Hz
+    int cycles;                // of the tone in the 64 entries of the pattern generator
+    unsigned caps;             // captures a reading is summed over
+    double bin[2];             // RX capture bins of the + and - tone
+    double f_tone;             // Hz in TX baseband
+};
+
+// TX B over TX A at one of the two tones (sign: t = 0 for +, 1 for -), x[2]
+static int _xsdr_txal_point(xsdr_dev_t *d, struct txal_ctx *c, unsigned t, double x[2], struct txal_meas *m)
+{
+    double R[2], LA[2], lb[2], amp[2], img[2], amp_a[2], amp_b[2];
+    const int cyc = t ? -c->cycles : c->cycles;
+    const double bin = c->bin[t], image_bin = c->bin[t ^ 1];
+    int res = 0;
+    res = res ? res : _xsdr_phy_load_tone(d, TXAL_AMP, 0, cyc);
+    res = res ? res : _xsdr_txal_ratio(d, c->caps, 0, bin, image_bin, LA, amp_a, img);
+    if (!res) {
+        m->image_db[0] = 20 * log10((img[0] + 0.01) / (amp_a[0] + 0.01));
+        m->leak[t][0] = LA[0];
+        m->leak[t][1] = LA[1];
+        m->leak_amp[t] = amp_a[1];
+    }
+    res = res ? res : _xsdr_phy_load_tone(d, 0, TXAL_AMP, cyc);
+    res = res ? res : _xsdr_txal_ratio(d, c->caps, 1, bin, image_bin, lb, amp_b, img);
+    if (!res)
+        m->image_db[1] = 20 * log10((img[1] + 0.01) / (amp_b[1] + 0.01));
+    res = res ? res : _xsdr_phy_load_tone(d, TXAL_AMP, TXAL_AMP, cyc);
+    res = res ? res : _xsdr_txal_ratio(d, c->caps, 0, bin, image_bin, R, amp, img);
+    if (res)
+        return res;
+
+    const double num[2] = { R[0] - LA[0], R[1] - LA[1] };
+    const double rl[2] = { R[0] * lb[0] - R[1] * lb[1], R[0] * lb[1] + R[1] * lb[0] };
+    const double dn[2] = { 1 - rl[0], -rl[1] };
+    const double dd = dn[0] * dn[0] + dn[1] * dn[1] + 1e-12;
+    x[0] = (num[0] * dn[0] + num[1] * dn[1]) / dd;
+    x[1] = (num[1] * dn[0] - num[0] * dn[1]) / dd;
+    m->amp[0] = amp[0];
+    m->amp[1] = amp[1];
+    return 0;
+}
+
+static int _xsdr_txal_measure(xsdr_dev_t *d, struct txal_ctx *c, struct txal_meas *m)
+{
+    double xp[2], xm[2];
+    int res = 0;
+    res = res ? res : _xsdr_txal_point(d, c, 0, xp, m);
+    res = res ? res : _xsdr_txal_point(d, c, 1, xm, m);
+    if (res)
+        return res;
+    const double pp = atan2(xp[1], xp[0]), pm = atan2(xm[1], xm[0]);
+    const double dph = _rxal_wrap((pp - pm) * 180 / M_PI);
+    m->tau_ns = dph / 360 / (2 * c->f_tone) * 1e9;
+    m->ph_deg = _rxal_wrap(pm * 180 / M_PI + dph / 2);
+    // RX B against RX A of what leaks from TX A alone, whatever TX B does: in the other RX quadrature state the TX
+    // reading is 180 off
+    const double lp = atan2(m->leak[0][1], m->leak[0][0]) * 180 / M_PI, lm = atan2(m->leak[1][1], m->leak[1][0]) * 180 / M_PI;
+    m->rxq_deg = _rxal_wrap(lm + _rxal_wrap(lp - lm) / 2);
+    m->rxq_valid = (m->leak_amp[0] >= RXAL_LEAK_MIN) && (m->leak_amp[1] >= RXAL_LEAK_MIN);
+    if (fabs(_rxal_wrap(m->rxq_deg - RXAL_QUAD_REF_DEG)) > 90)
+        m->ph_deg = _rxal_wrap(m->ph_deg + 180);
+    return 0;
+}
+
+// The tone: TXAL_CYCLES, or the nearest number of cycles that keeps both tones away from RX DC and in the band, with
+// the TX LO `lo` capture bins from the RX LO. Returns 0 when there's none
+static int _xsdr_txal_cycles(double lo)
+{
+    static const int order[] = { TXAL_CYCLES, TXAL_CYCLES + 1, TXAL_CYCLES + 2, TXAL_CYCLES - 1, TXAL_CYCLES + 3, TXAL_CYCLES + 4, TXAL_CYCLES - 2 };
+    for (unsigned k = 0; k < SIZEOF_ARRAY(order); k++) {
+        const int cyc = order[k];
+        if (fabs(lo + cyc) >= TXAL_DC_BINS && fabs(lo - cyc) >= TXAL_DC_BINS && fabs(lo) + cyc <= TXAL_BAND_BINS)
+            return cyc;
+    }
+    return 0;
+}
+
+// The bins of the two tones: of the four places a tone `cycles` bins either way from a carrier `lo` bins away can
+// be, the strongest in RX A with TX A sending
+static int _xsdr_txal_bins(xsdr_dev_t *d, struct txal_ctx *c, double lo)
+{
+    const double cand[4] = { lo + c->cycles, lo - c->cycles, -(lo + c->cycles), -(lo - c->cycles) };
+    int res = 0;
+    for (unsigned t = 0; t < 2 && !res; t++) {
+        double best = -1, r[2], amp[2], img[2];
+        res = _xsdr_phy_load_tone(d, TXAL_AMP, TXAL_AMP, t ? -c->cycles : c->cycles);
+        for (unsigned k = 0; k < 4 && !res; k++) {
+            res = _xsdr_txal_ratio(d, TXAL_CAPS, 0, cand[k], 0, r, amp, img);
+            if (!res && amp[0] > best) {
+                best = amp[0];
+                c->bin[t] = cand[k];
+            }
+        }
+    }
+    return res;
+}
+
+// RX gains for the tone at TXAL_AMP_TARGET with both sending
+static int _xsdr_txal_level(xsdr_dev_t *d, struct txal_ctx *c, double amp[2])
+{
+    int res = 0;
+    for (unsigned it = 0; it < 8 && !res; it++) {
+        double r[2], img[2];
+        res = _xsdr_phy_load_tone(d, TXAL_AMP, TXAL_AMP, c->cycles);
+        res = res ? res : _xsdr_txal_ratio(d, TXAL_CAPS, 0, c->bin[0], c->bin[1], r, amp, img);
+        if (res)
+            break;
+        const double a = (amp[0] > amp[1]) ? amp[0] : amp[1];
+        const int delta = (int)lround(20 * log10(TXAL_AMP_TARGET / ((a > 1) ? a : 1)));
+        int pga = (int)c->al.pga + delta;
+        unsigned loopb = c->al.loopb;
+        if (pga < 0 && loopb + 1 < SIZEOF_ARRAY(s_rxal_loopb)) {
+            loopb++;
+            pga = 6;
+        } else {
+            pga = (pga < 0) ? 0 : (pga > 31) ? 31 : pga;
+            if (abs(delta) <= 2 || pga == (int)c->al.pga)
+                break;
+        }
+        res = _xsdr_rxal_gain(d, &c->al, loopb, (unsigned)pga);
+        res = res ? res : usleep(2000);
+    }
+    return res;
+}
+
+// The RF loopbacks with the TX taking the pattern generator
+static int _xsdr_txal_setup(xsdr_dev_t *d, struct txal_ctx *c)
+{
+    lms7002m_state_t *m = &d->base.lmsstate;
+    int res = 0;
+    res = res ? res : _xsdr_rxal_loopback(d, &c->al);
+    // TXTSP bypassed, taking LML
+    res = res ? res : lms7002m_mac_set(m, LMS7_CH_AB);
+    res = res ? res : lms7002m_xxtsp_gen(m, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
+    res = res ? res : _xsdr_phy_load_tone(d, TXAL_AMP, TXAL_AMP, c->cycles);
+    res = res ? res : xsdr_phy_en_lfsr_generator_mimo(d, true, false);
+    res = res ? res : usleep(2000);
+    return res;
+}
+
+int xsdr_tx_align(xsdr_dev_t *d, unsigned param)
+{
+    lldev_t dev = d->base.lmsstate.dev;
+    lms7002m_state_t *lms = &d->base.lmsstate;
+    struct txal_ctx c;
+    struct txal_meas m, first;
+    const bool check_only = (param & XSDR_RXALIGN_CHECK) == XSDR_RXALIGN_CHECK;
+    unsigned meas = 0, dac_cycles = 0, lobuf = 0, rxq_resets = 0, txtsp_resets = 0;
+    bool time_ok = false, quad_ok = false, rxq_ok = false;
+    int res = 0, res2;
+
+    memset(&c, 0, sizeof(c));
+    memset(&m, 0, sizeof(m));
+    memset(&first, 0, sizeof(first));
+    c.al.path = (lms7002m_rfe_path_t)lms->rfe[0].path;
+    if (!d->base.tx_run[0] || !d->base.tx_run[1] || !d->base.rx_run[0] || !d->base.rx_run[1] || d->siso_sdr_active_rx ||
+        d->siso_sdr_active_tx || d->dpump || d->base.rx_lo == 0 || d->base.tx_lo == 0 || d->base.cgen_clk == 0 ||
+        d->base.rxcgen_div == 0 || d->base.rxtsp_div == 0) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX A/B alignment needs both TX and both RX running in two-channel mode and both LO set\n");
+        return -EINVAL;
+    }
+    // The loopback of the TX band in use, without changing the band (that would draw the quadrature state again)
+    if (!(c.al.path == RFE_LNAL || c.al.path == RFE_LNAW) || lms->rfe[1].path != lms->rfe[0].path ||
+        lms->trf[0].path != lms7002m_trf_from_rfe_path(c.al.path) || lms->trf[1].path != lms->trf[0].path) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX A/B alignment: both RX have to be on the input the TX band loops back into (LNAW for TX band 1, LNAL for band 2)\n");
+        return -EINVAL;
+    }
+
+    c.al.tx_was_on = true;
+    c.al.rxrate = (double)d->base.cgen_clk / d->base.rxcgen_div / d->base.rxtsp_div;
+    const double tcg = 1e9 / d->base.cgen_clk;
+    const double bin_hz = c.al.rxrate / RXAL_WORDS;
+
+    // In band: the TX LO where it is against the RX LO, in capture bins
+    double lo = ((double)d->base.tx_lo - (double)d->base.rx_lo) / bin_hz;
+    c.cycles = (fabs(lo) <= TXAL_INBAND_BINS) ? _xsdr_txal_cycles(lo) : 0;
+    c.inband = (c.cycles != 0);
+    if (c.inband) {
+        c.rx_lo = d->base.rx_lo;
+    } else {
+        c.rx_lo = d->base.tx_lo - (unsigned)lround(bin_hz * TXAL_LO_BINS);
+        c.cycles = TXAL_CYCLES;
+        lo = TXAL_LO_BINS;
+    }
+    c.f_tone = bin_hz * c.cycles;
+
+    res = res ? res : xsdr_tsp_bist_wait(d);
+    res = res ? res : _xsdr_rxal_save(d, &c.al);
+    if (res)
+        return res;
+
+    if (!c.inband)
+        res = res ? res : lms7002m_sxx_tune(lms, SXX_RX, d->base.fref, c.rx_lo, false);
+    res = res ? res : _xsdr_txal_setup(d, &c);
+    res = res ? res : _xsdr_txal_bins(d, &c, lo);
+    res = res ? res : _xsdr_txal_level(d, &c, m.amp);
+
+    bool dirty = false;        // DAC B was cycled after the last check of the TX samples
+    // DAC B cycles scatter the time over about a TXTSP sample either way of where TX B is. An open can leave it a
+    // whole sample off (seen: -26.7 ns = 17 CGEN periods with 16 a sample), where zero is at the edge of their reach:
+    // past 3/4 of a sample the TXTSP reset of both, which puts the pair back next to zero
+    const long far_k = (long)d->base.txcgen_div * d->base.txtsp_div * 3 / 4;
+    const double t_target = c.inband ? TXAL_TIME_TARGET_NS : TXAL_TIME_TARGET_OFFSET_NS;
+    for (unsigned n = 0; !res && n < TXAL_TRIES; n++) {
+        if (n > 0 && !check_only) {
+            // A quick reading tells whether the time is far off: then another DAC B cycle straight away
+            c.caps = TXAL_CAPS_QUICK;
+            res = _xsdr_txal_measure(d, &c, &m);
+            if (res)
+                break;
+            meas++;
+            const long kq = labs(lround((m.tau_ns - t_target) / tcg));
+            if (kq >= 2 && m.amp[0] >= TXAL_AMP_MIN && m.amp[1] >= TXAL_AMP_MIN) {
+                USDR_LL_LOG(dev, "XDEV", USDR_LOG_DEBUG, "TX A/B alignment: time %+.2f ns (quick)\n", m.tau_ns);
+                if (kq > far_k) {
+                    res = _xsdr_txtsp_realign(d);
+                    txtsp_resets++;
+                } else {
+                    res = lms7002m_afe_tx_restart(lms, false, true);
+                    res = res ? res : usleep(2000);
+                    dac_cycles++;
+                }
+                dirty = true;
+                continue;
+            }
+        }
+        c.caps = TXAL_CAPS;
+        res = _xsdr_txal_measure(d, &c, &m);
+        if (res)
+            break;
+        if (m.amp[0] < TXAL_AMP_MIN || m.amp[1] < TXAL_AMP_MIN) {
+            USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX A/B alignment: no test tone through the loopbacks (A %.0f, B %.0f LSB)\n", m.amp[0], m.amp[1]);
+            break;
+        }
+        meas++;
+        for (unsigned a = 1; !res && a < TXAL_AVG && fabs(fabs(m.tau_ns - t_target) - tcg / 2) < TXAL_TIME_EDGE_NS; a++) {
+            struct txal_meas e;
+            res = _xsdr_txal_measure(d, &c, &e);
+            m.tau_ns += (e.tau_ns - m.tau_ns) / (a + 1);
+            m.ph_deg = _rxal_wrap(m.ph_deg + _rxal_wrap(e.ph_deg - m.ph_deg) / (a + 1));
+            meas++;
+        }
+        if (res)
+            break;
+        if (n == 0)
+            first = m;
+        // The CGEN period nearest to the target
+        const long k = lround((m.tau_ns - t_target) / tcg);
+        time_ok = (k == 0);
+        quad_ok = fabs(_rxal_wrap(m.ph_deg - TXAL_QUAD_REF_DEG)) <= 90;
+        rxq_ok = m.rxq_valid && fabs(_rxal_wrap(m.rxq_deg - RXAL_QUAD_REF_DEG)) <= 90;
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_DEBUG, "TX A/B alignment: time %+.2f ns, %+ld CGEN periods off; quadrature B-A %+.1f deg; RX %.0f / %.0f LSB, TX images %.0f / %.0f dBc (bins %+.2f / %+.2f); RX B-A leakage %+.1f deg (%.1f / %.1f LSB)\n",
+                    m.tau_ns, k, m.ph_deg, m.amp[0], m.amp[1], m.image_db[0], m.image_db[1], c.bin[0], c.bin[1], m.rxq_deg, m.leak_amp[0], m.leak_amp[1]);
+        const bool all_ok = time_ok && quad_ok && (rxq_ok || !c.inband || !m.rxq_valid);
+        if (check_only || (all_ok && !dirty))
+            break;
+        if (all_ok) {
+            // The DAC B cycles done: the per channel check of the TX samples, which realigns a TXTSP that came up bad
+            // (it leaves the TX in its baseband loopback and its own pattern), the loopbacks here again and a reading
+            res = res ? res : xsdr_check_rxtx_quality(d, 1);
+            res = res ? res : _xsdr_txal_setup(d, &c);
+            res = res ? res : _xsdr_txal_level(d, &c, m.amp);
+            dirty = false;
+            continue;
+        }
+
+        if (c.inband && m.rxq_valid && !rxq_ok) {
+            // The RX B quadrature generator at the RX LO, as the RX A / B alignment puts it right; the TX reading is
+            // taken against it, so the TX side goes on in the same round
+            res = res ? res : _xsdr_rxal_qgen_reset(d, true);
+            rxq_resets++;
+        }
+        if (!quad_ok) {
+            // First the quadrature state: it moves the time reading by about 0.25 ns
+            res = res ? res : lms7002m_mac_set(lms, LMS7_CH_B);
+            res = res ? res : lms7002m_trf_lobuf_restart(lms);
+            res = res ? res : usleep(2000);
+            lobuf++;
+        } else if (!time_ok && labs(k) > far_k) {
+            res = res ? res : _xsdr_txtsp_realign(d);
+            txtsp_resets++;
+            dirty = true;
+        } else if (!time_ok) {
+            // DAC B off and on: its clock, and the TXTSP B data with it, comes back in another CGEN period
+            res = res ? res : lms7002m_afe_tx_restart(lms, false, true);
+            res = res ? res : usleep(2000);
+            dac_cycles++;
+            dirty = true;
+        }
+    }
+
+    if (!res && dirty) {
+        // Out of tries with DAC B cycled: the TX samples are checked all the same
+        res = xsdr_check_rxtx_quality(d, 1);
+        time_ok = false;
+    }
+    res2 = xsdr_phy_en_lfsr_generator_mimo(d, false, false);
+    res = res ? res : res2;
+    res2 = _xsdr_rxal_restore(d, &c.al);
+    res = res ? res : res2;
+    if (!c.inband) {
+        res2 = lms7002m_sxx_tune(lms, SXX_RX, d->base.fref, d->base.rx_lo, false);
+        res = res ? res : res2;
+    }
+    res2 = lms7002m_mac_set(lms, LMS7_CH_AB);
+    res = res ? res : res2;
+    if (res) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX A/B alignment failed: %d\n", res);
+        return res;
+    }
+
+    if (c.inband && meas && m.rxq_valid) {
+        d->rxal_quad_ok = rxq_ok;
+        d->rxal_quad_valid = true;
+        d->rxal_quad_deg = (int)lround(m.rxq_deg);
+    }
+
+    USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "TX A/B alignment%s: time offset %+.2f ns %s (was %+.2f); quadrature B-A %+.1f deg %s (was %+.1f); TX images %.0f / %.0f dBc; %s %+.0f deg%s; %u measurements, %u DAC B power cycles, %u TXTSP resets, %u LO buffer restarts, %u RX generator resets\n",
+                check_only ? " check" : "", m.tau_ns, time_ok ? "ok" : "NOT ALIGNED", first.tau_ns, m.ph_deg, quad_ok ? "ok" : "NOT ALIGNED", first.ph_deg,
+                m.image_db[0], m.image_db[1], c.inband ? "RX quadrature at the RX LO" : "RX leakage at the test LO", m.rxq_deg,
+                !c.inband ? "" : !m.rxq_valid ? " NOT TOLD" : rxq_ok ? " ok" : " NOT ALIGNED", meas, dac_cycles, txtsp_resets, lobuf, rxq_resets);
+    if (meas && !m.rxq_valid) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_WARNING, "TX A/B alignment: too little of TX A leaks into RX B (%.1f / %.1f LSB) to tell the RX quadrature state: the TX quadrature can be 180 deg off\n",
+                    m.leak_amp[0], m.leak_amp[1]);
+    }
+    if (!c.inband) {
+        USDR_LL_LOG(dev, "XDEV", USDR_LOG_NOTE, "TX A/B alignment: TX LO %.2f MHz from the RX LO, the test moved the RX LO; the RX B quadrature state can have changed with it. With the TX LO within %.1f MHz of the RX LO both are kept\n",
+                    ((double)d->base.tx_lo - (double)d->base.rx_lo) / 1e6, bin_hz * TXAL_INBAND_BINS / 1e6);
+    }
+    if (check_only)
+        return 0;
+    return (meas && time_ok && quad_ok && m.rxq_valid && (rxq_ok || !c.inband)) ? 0 : -EIO;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
