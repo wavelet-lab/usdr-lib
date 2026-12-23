@@ -215,6 +215,9 @@ int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool 
 // comes back in any of the CGEN periods that make one ADC clock period, so its sampling moment moves against the
 // other ADC
 int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb);
+// The same for the TX DAC(s): the DAC clock and the TXTSP data with it come back in any of the CGEN periods that make
+// one sample, which moves that TX against the other one
+int lms7002m_afe_tx_restart(lms7002m_state_t* m, bool txa, bool txb);
 
 // DCCAL
 int lms7002m_dc_corr_en(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool txb);

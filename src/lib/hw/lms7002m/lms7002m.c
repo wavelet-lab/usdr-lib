@@ -1105,17 +1105,28 @@ int lms7002m_afe_enable(lms7002m_state_t* m, bool rxa, bool rxb, bool txa, bool 
     return lms7002m_spi_post(m, &reg, 1);
 }
 
-int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb)
+// The AFE as lms7002m_afe_enable() set it with the power down bits of `pd` set for a moment: one that is off there
+// stays off
+static int _lms7002m_afe_restart(lms7002m_state_t* m, uint32_t pd)
 {
-    // The ADCs as lms7002m_afe_enable() set them: one that is off there stays off
     uint32_t reg_on = _lms7002m_afe_reg(m);
-    uint32_t reg_off = reg_on | (rxa ? AFE_0X0082_PD_RX_AFE1_MSK : 0) | (rxb ? AFE_0X0082_PD_RX_AFE2_MSK : 0);
+    uint32_t reg_off = reg_on | pd;
 
     int res = lms7002m_spi_post(m, &reg_off, 1);
     usleep(1000);
-    // The second write goes out whatever the first one returned, not to leave the ADC off
+    // The second write goes out whatever the first one returned, not to leave the converter off
     int res2 = lms7002m_spi_post(m, &reg_on, 1);
     return res ? res : res2;
+}
+
+int lms7002m_afe_rx_restart(lms7002m_state_t* m, bool rxa, bool rxb)
+{
+    return _lms7002m_afe_restart(m, (rxa ? AFE_0X0082_PD_RX_AFE1_MSK : 0) | (rxb ? AFE_0X0082_PD_RX_AFE2_MSK : 0));
+}
+
+int lms7002m_afe_tx_restart(lms7002m_state_t* m, bool txa, bool txb)
+{
+    return _lms7002m_afe_restart(m, (txa ? AFE_0X0082_PD_TX_AFE1_MSK : 0) | (txb ? AFE_0X0082_PD_TX_AFE2_MSK : 0));
 }
 
 // Writes a register that every channel has its own copy of in the selected channel(s): wr[0] to channel A,
