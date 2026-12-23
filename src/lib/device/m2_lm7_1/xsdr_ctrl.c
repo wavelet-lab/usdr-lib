@@ -3101,6 +3101,12 @@ int xsdrcal_set_corr_param(void* param, int channel, int corr_type, int value)
     return lms7002m_set_corr_param(&d->base, channel, corr_type, value);
 }
 
+// RX PGA gain, dB, for the RX IQ imbalance calibration. At 0 dB the loopback reading has something else than the RX
+// image in it: the search ends on the same wrong correction every time and the image stays as it was (-35 dBc at
+// 920 MHz on xSDR, read with an outside source). At 3, 6 and 12 dB it finds about the same correction, which takes
+// the image to -44 dBc at 0 dB of PGA gain and -50 .. -56 dBc from 6 dB up (it moves a little with the PGA gain)
+#define XSDR_RXIQIMB_PGA 6
+
 static
 int xsdrcal_init_calibrate(xsdr_dev_t *d, struct calibrate_ops* ops, unsigned channel)
 {
@@ -5604,7 +5610,15 @@ int xsdr_calibrate(xsdr_dev_t *d, unsigned channel, unsigned param, int* sarray)
         if (!externallb) {
             res = (res) ? res : _xsdr_path_lb(d, rx_rfic_lna, tx_rfic_band, channel, true);
         }
+        // At the PGA gain of XSDR_RXIQIMB_PGA, the user's gain back after it whatever happened
+        const int user_pga = d->base.lmsstate.rbb[channel].pga;
+        res = res ? res : lms7002m_mac_set(&d->base.lmsstate, channel == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res = res ? res : lms7002m_rbb_pga(&d->base.lmsstate, 10 * XSDR_RXIQIMB_PGA);
+        res = res ? res : usleep(1000);
         res = (res) ? res : calibrate_rxiqimb(&cops);
+        int res_pga = lms7002m_mac_set(&d->base.lmsstate, channel == 0 ? LMS7_CH_A : LMS7_CH_B);
+        res_pga = res_pga ? res_pga : lms7002m_rbb_pga(&d->base.lmsstate, 10 * user_pga);
+        res = res ? res : res_pga;
 
         if (tx_lo) {
             res = (res) ? res : lms7002m_sxx_tune(&d->base.lmsstate, SXX_TX, d->base.fref, tx_lo, false);
