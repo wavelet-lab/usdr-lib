@@ -3211,6 +3211,7 @@ static int _xsdr_path_lb(xsdr_dev_t *d, unsigned rx_rfic_lna, unsigned tx_rfic_b
 enum {
     RXAL_WORDS = 64,
     RXAL_TSP_TRIES = 32,
+    RXAL_TSP_PERIOD = 8,     // samples: the RXTSP test tone, clk / 8
     RXAL_TRIES = 48,
     RXAL_TXB_TRIES = 10,
     RXAL_DC = 0x5a00,        // I and Q of the TX test signal
@@ -3384,11 +3385,18 @@ static int _xsdr_rxal_tsp(xsdr_dev_t *d, bool reset, unsigned *tries, bool *equa
         if (res)
             break;
 
-        bool same = true;
+        // Without the reset the generators aren't comparable in time: every start of the pair, even by one write
+        // for both, lands them about a sample apart at random, more so the longer they were stopped (the write
+        // crosses into the two TSP clocks). The RXTSP data path doesn't move with it (the RX time offset reading
+        // tells a slip of the pair). So a check takes B equal to A at any shift within the tone period
+        bool same = false;
         *alive = false;
-        for (unsigned i = 0; i < words; i++) {
-            same = same && (s[0][i] == s[2][i]) && (s[1][i] == s[3][i]);
+        for (unsigned i = 0; i < words; i++)
             *alive = *alive || (abs(s[0][i] - s[0][0]) > 16);
+        for (unsigned k = 0; k < (reset ? 1 : RXAL_TSP_PERIOD) && !same; k++) {
+            same = true;
+            for (unsigned i = 0; i + k < words; i++)
+                same = same && (s[0][i + k] == s[2][i]) && (s[1][i + k] == s[3][i]);
         }
         *equal = same && *alive;
         if (!reset || !*alive)
@@ -3817,7 +3825,7 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param)
         const double margin = 90 - fabs(_rxal_wrap(quad - RXAL_QUAD_REF_DEG));
         USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "RX A/B alignment%s: RXTSP pair %s; time offset %+.2f ns %s (was %+.2f); quadrature B-A %+.0f deg %s (was %+.0f), leakage %.0f dB; %u measurements, %u RXTSP resets, %u ADC power cycles, %u generator resets\n",
                     check_only ? " check" : "",
-                    !do_tsp || !tsp_alive ? "not checked" : tsp_equal ? "equal" : "NOT EQUAL",
+                    !do_tsp || !tsp_alive ? "not checked" : !tsp_equal ? "NOT EQUAL" : check_only ? "same tone" : "equal",
                     tau, time_ok ? "ok" : "NOT ALIGNED", tau_first,
                     quad, !quad_valid ? "NOT TOLD" : quad_ok ? "ok" : "NOT ALIGNED", quad_first, c.leak_db,
                     meas, tsp_total, adc_cycles, qgen_resets);
@@ -3831,7 +3839,7 @@ int xsdr_rx_align(xsdr_dev_t *d, unsigned param)
         }
     } else {
         USDR_LL_LOG(dev, "XDEV", USDR_LOG_INFO, "RX A/B alignment%s: RXTSP pair %s (%u resets); time offset and quadrature not measured\n",
-                    check_only ? " check" : "", !do_tsp || !tsp_alive ? "not checked" : tsp_equal ? "equal" : "NOT EQUAL", tsp_total);
+                    check_only ? " check" : "", !do_tsp || !tsp_alive ? "not checked" : !tsp_equal ? "NOT EQUAL" : check_only ? "same tone" : "equal", tsp_total);
     }
 
     if (check_only)
