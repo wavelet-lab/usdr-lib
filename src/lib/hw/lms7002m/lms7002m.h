@@ -49,6 +49,17 @@ struct lms7002m_tbb_cfg {
     uint16_t s5;      // the real pole stage as lms7002m_lpf_params.s5 has it
 };
 
+// RXTSP_0x0400 / TXTSP_0x0200 of a channel: the test signal generator and the enable. Kept so that every write of the
+// register (BIST start and status, reset) carries them unchanged: a write that changes the generator setting of one
+// channel moves its NCO against the other channel's
+struct lms7002m_tsg_cfg {
+    uint8_t mode : 1;  // TSGMODE: NCO or DC
+    uint8_t insel : 1; // INSEL: LML or the test generator
+    uint8_t fc : 1;    // TSGFC: -6 dB or full scale
+    uint8_t fcw : 2;   // TSGFCW: clk / 8 or clk / 4
+    uint8_t en : 1;    // EN of the TSP
+};
+
 struct lms7002m_rbb_cfg {
     uint8_t lb : 1;      // Activate LB from TX
     uint8_t lpf_byp : 1; //Bypass LPF
@@ -74,6 +85,7 @@ struct lms7002m_state {
     bool tx_analog_off[2];                   // lms7002m_tx_analog_en(false): EN_G_TBB and EN_G_TRF of the channel held off
     struct lms7002m_tia_comp tia_comp[2][4]; // by channel and G_TIA_RFE code (1..3); goes into the chip with the gain
     uint8_t tia_ict[2];                      // ICT_TIAMAIN_RFE by channel
+    struct lms7002m_tsg_cfg tsg[2][2];       // by lms7002m_xxtsp_t and channel
 
     //Temp value for callbacks and inter proc calls
     uint16_t temp;
@@ -84,10 +96,8 @@ struct lms7002m_state {
 
     uint16_t reg_en_dir[2]; //Enable control for SXX / RXX / RFE / TBB / TRF
     uint16_t reg_rxtsp_dscpcfg[2];
-    uint16_t reg_rxtsp_dscmode[2];
     uint16_t reg_rxtsp_hbdo_iq[2];
     uint16_t reg_txtsp_dscpcfg[2];
-    uint16_t reg_txtsp_dscmode[2];
     uint16_t reg_txtsp_hbdo_iq[2];
     int8_t   reg_tbb_gc_corr[2];
     uint8_t  reg_tbb_gc[2];

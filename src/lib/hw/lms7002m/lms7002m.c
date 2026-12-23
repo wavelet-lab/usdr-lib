@@ -147,11 +147,19 @@ int lms7002m_create(lldev_t dev, unsigned subdev, unsigned lsaddr,
 
     out->reg_en_dir[0] = out->reg_en_dir[1] = 0;
     out->reg_rxtsp_dscpcfg[0] = out->reg_rxtsp_dscpcfg[1] = 0;
-    out->reg_rxtsp_dscmode[0] = out->reg_rxtsp_dscmode[1] = 0;
     out->reg_rxtsp_hbdo_iq[0] = out->reg_rxtsp_hbdo_iq[1] = 0;
     out->reg_txtsp_dscpcfg[0] = out->reg_txtsp_dscpcfg[1] = 0;
-    out->reg_txtsp_dscmode[0] = out->reg_txtsp_dscmode[1] = 0;
     out->reg_txtsp_hbdo_iq[0] = out->reg_txtsp_hbdo_iq[1] = 0;
+    // The TSP mode registers as lms7002m_xxtsp_enable() has always set them: test generator in DC mode, not selected
+    for (unsigned t = 0; t < 2; t++) {
+        for (unsigned i = 0; i < 2; i++) {
+            out->tsg[t][i].mode = RXTSP_0X0400_TSGMODE_DC;
+            out->tsg[t][i].insel = RXTSP_0X0400_INSEL_LML;
+            out->tsg[t][i].fc = RXTSP_0X0400_TSGFC_NEG6DB;
+            out->tsg[t][i].fcw = RXTSP_0X0400_TSGFCW_DIV8;
+            out->tsg[t][i].en = 1;
+        }
+    }
 
     // The gains the chip has after reset: G_LNA_RFE 15 and G_TIA_RFE 3 (both 0 dB), G_RXLOOPB_RFE 0, G_PGA_RBB 11
     out->rfe[0].tia = out->rfe[1].tia = 3;
@@ -1321,144 +1329,124 @@ int lms7002m_dc_corr_get(lms7002m_state_t* m, unsigned p, int* v)
     return 0;
 }
 
+// RXTSP_0x0400 / TXTSP_0x0200 of channel i from the state; the bit layout of the two is the same below CAPSEL_ADC.
+// CAPSEL (RXTSP only) and the strobes come from the caller
+static uint32_t _lms7002m_xxtsp_mode_reg(const lms7002m_state_t* m, lms7002m_xxtsp_t tsp, unsigned i, unsigned capsel,
+                                         uint16_t bits)
+{
+    const struct lms7002m_tsg_cfg* g = &m->tsg[tsp][i];
+    if (tsp == LMS_RXTSP)
+        return MAKE_LMS7002M_RXTSP_0x0400(0, capsel, RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT, g->fc, g->fcw, 0, 0, 0, g->mode,
+                                          g->insel, 0, g->en) | bits;
+    return MAKE_LMS7002M_TXTSP_0x0200(g->fc, g->fcw, 0, 0, 0, g->mode, g->insel, 0, g->en) | bits;
+}
+
+enum { XXTSP_SEQ_MAX = 5 };
+
+// Posts the words of the selected channels: in one go when both are selected and their words are the same, else
+// channel by channel with the MAC set for each and put back after
+static int _lms7002m_chan_seq_post(lms7002m_state_t* m, uint32_t seq[2][XXTSP_SEQ_MAX], unsigned cnt)
+{
+    const unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
+    if (mac == LMS7_CH_NONE)
+        return -EINVAL;
+    if (mac != LMS7_CH_AB || memcmp(seq[0], seq[1], cnt * sizeof(uint32_t)) == 0)
+        return lms7002m_spi_post(m, (mac == LMS7_CH_B) ? seq[1] : seq[0], cnt);
+
+    uint32_t regs[2 * (XXTSP_SEQ_MAX + 1) + 1];
+    unsigned j = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        uint16_t macx = m->reg_mac;
+        SET_LMS7002M_LML_0X0020_MAC(macx, i + 1);
+        regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, macx);
+        for (unsigned k = 0; k < cnt; k++)
+            regs[j++] = seq[i][k];
+    }
+    regs[j++] = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
+    return lms7002m_spi_post(m, regs, j);
+}
+
 int lms7002m_xxtsp_bst(lms7002m_state_t* m, lms7002m_xxtsp_t tsp)
 {
-    uint32_t reg_rxmod = MAKE_LMS7002M_RXTSP_0x0400(0,
-                                                    RXTSP_0X0400_CAPSEL_RSSI, //CAPSEL
-                                                    RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT, //CAPSEL_ADC
-                                                    RXTSP_0X0400_TSGFC_NEG6DB, //TSGFC,
-                                                    RXTSP_0X0400_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    RXTSP_0X0400_TSGMODE_DC, //TSGMODE,
-                                                    RXTSP_0X0400_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    1);
-    uint32_t reg_rxmod_s = reg_rxmod;
-    SET_LMS7002M_RXTSP_0X0400_BSTART(reg_rxmod_s, 1);
-
-    uint32_t reg_txmod = MAKE_LMS7002M_TXTSP_0x0200(TXTSP_0X0200_TSGFC_NEG6DB, //TSGFC,
-                                                    TXTSP_0X0200_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    TXTSP_0X0200_TSGMODE_DC, //TSGMODE,
-                                                    TXTSP_0X0200_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    1u);
-    uint32_t reg_txmod_s = reg_txmod;
-    SET_LMS7002M_TXTSP_0X0200_BSTART(reg_txmod_s, 1);
-
-    uint32_t xxtsp_regs[] = {
-        (tsp == LMS_RXTSP) ? reg_rxmod : reg_txmod,
-        (tsp == LMS_RXTSP) ? reg_rxmod_s : reg_txmod_s,
-    };
-    return lms7002m_spi_post(m, xxtsp_regs, SIZEOF_ARRAY(xxtsp_regs));
+    uint32_t seq[2][XXTSP_SEQ_MAX];
+    for (unsigned i = 0; i < 2; i++) {
+        seq[i][0] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, 0);
+        seq[i][1] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, RXTSP_0X0400_BSTART_MSK);
+    }
+    return _lms7002m_chan_seq_post(m, seq, 2);
 }
 
 int lms7002m_xxtsp_bst_isdone(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, bool* done)
 {
+    const unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
     int res = 0;
-    uint16_t data = 0;
+    if (mac == LMS7_CH_NONE)
+        return -EINVAL;
+
     if (tsp == LMS_RXTSP) {
-        uint32_t reg_rxmod = MAKE_LMS7002M_RXTSP_0x0400(0,
-                                                        RXTSP_0X0400_CAPSEL_BSIGI_BSTATE,    //CAPSEL
-                                                        RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT, //CAPSEL_ADC
-                                                        RXTSP_0X0400_TSGFC_NEG6DB, //TSGFC,
-                                                        RXTSP_0X0400_TSGFCW_DIV8, //TSGFCW,
-                                                        0, //TSGDCLDQ
-                                                        0, //TSGDCLDI
-                                                        0, //TSGSWAPIQ,
-                                                        RXTSP_0X0400_TSGMODE_DC, //TSGMODE,
-                                                        RXTSP_0X0400_INSEL_LML, //INSEL,
-                                                        0, //BSTART,
-                                                        1);
-        uint32_t regs[] = {
-            reg_rxmod,
-            reg_rxmod | (1 << RXTSP_0X0400_CAPTURE_OFF),
-        };
-        res = res ? res : lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+        // BSTATE to the capture register, the generator setting as it is. Both selected channels get it in one write:
+        // written one at a time (with the generator setting changed, as it was) the test generators of the two came
+        // out several samples apart
+        uint32_t seq[2][XXTSP_SEQ_MAX];
+        for (unsigned i = 0; i < 2; i++) {
+            seq[i][0] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_BSIGI_BSTATE, 0);
+            seq[i][1] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_BSIGI_BSTATE, RXTSP_0X0400_CAPTURE_MSK);
+        }
+        res = _lms7002m_chan_seq_post(m, seq, 2);
     }
 
-    res = res ? res : lms7002m_spi_rd(m, (tsp == LMS_TXTSP) ? 0x0209 : 0x040E, &data);
-    *done = (data & 1) ? false : true;
-
+    // The state of each selected channel; done when all are
+    *done = true;
+    for (unsigned i = 0; !res && i < 2; i++) {
+        uint16_t data = 0;
+        if (!_lms7002m_check_chan(m, i))
+            continue;
+        if (mac == LMS7_CH_AB) {
+            uint16_t macx = m->reg_mac;
+            SET_LMS7002M_LML_0X0020_MAC(macx, i + 1);
+            uint32_t reg = MAKE_LMS7002M_REG_WR(LML_0x0020, macx);
+            res = lms7002m_spi_post(m, &reg, 1);
+        }
+        res = res ? res : lms7002m_spi_rd(m, (tsp == LMS_TXTSP) ? 0x0209 : 0x040E, &data);
+        if (data & 1)
+            *done = false;
+    }
+    if (mac == LMS7_CH_AB) {
+        uint32_t reg = MAKE_LMS7002M_REG_WR(LML_0x0020, m->reg_mac);
+        res = res ? res : lms7002m_spi_post(m, &reg, 1);
+    }
     return res;
 }
 
 int lms7002m_xxtsp_reset(lms7002m_state_t* m, lms7002m_xxtsp_t tsp)
 {
-    uint32_t reg_rxmod = MAKE_LMS7002M_RXTSP_0x0400(0,
-                                                    RXTSP_0X0400_CAPSEL_RSSI, //CAPSEL
-                                                    RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT, //CAPSEL_ADC
-                                                    RXTSP_0X0400_TSGFC_NEG6DB, //TSGFC,
-                                                    RXTSP_0X0400_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    RXTSP_0X0400_TSGMODE_DC, //TSGMODE,
-                                                    RXTSP_0X0400_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    0);
-    uint32_t reg_txmod = MAKE_LMS7002M_TXTSP_0x0200(TXTSP_0X0200_TSGFC_NEG6DB, //TSGFC,
-                                                    TXTSP_0X0200_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    TXTSP_0X0200_TSGMODE_DC, //TSGMODE,
-                                                    TXTSP_0X0200_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    0);
-    uint32_t regs[] = {
-        (tsp == LMS_RXTSP) ? reg_rxmod : reg_txmod,
-        (tsp == LMS_RXTSP) ? reg_rxmod | 1 : reg_txmod | 1,
-    };
-    return lms7002m_spi_post(m, regs, SIZEOF_ARRAY(regs));
+    // EN low and back high; the TSP is on after it
+    uint32_t seq[2][XXTSP_SEQ_MAX];
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i))
+            m->tsg[tsp][i].en = 1;
+        seq[i][0] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, 0) & ~RXTSP_0X0400_EN_MSK;
+        seq[i][1] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, 0);
+    }
+    return _lms7002m_chan_seq_post(m, seq, 2);
 }
 
 // xxTSP
 int lms7002m_xxtsp_enable(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, bool enable)
 {
     uint32_t reg_rxdsp = MAKE_LMS7002M_RXTSP_0x040C(0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
-    uint32_t reg_rxmod = MAKE_LMS7002M_RXTSP_0x0400(0,
-                                                    RXTSP_0X0400_CAPSEL_RSSI, //CAPSEL
-                                                    RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT, //CAPSEL_ADC
-                                                    RXTSP_0X0400_TSGFC_NEG6DB, //TSGFC,
-                                                    RXTSP_0X0400_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    RXTSP_0X0400_TSGMODE_DC, //TSGMODE,
-                                                    RXTSP_0X0400_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    enable ? 1u : 0);
     uint32_t reg_txdsp = MAKE_LMS7002M_TXTSP_0x0208(0, 0, 0, 1, 1, 1, 1, 0, 1, 1);
-    uint32_t reg_txmod = MAKE_LMS7002M_TXTSP_0x0200(TXTSP_0X0200_TSGFC_NEG6DB, //TSGFC,
-                                                    TXTSP_0X0200_TSGFCW_DIV8, //TSGFCW,
-                                                    0, //TSGDCLDQ
-                                                    0, //TSGDCLDI
-                                                    0, //TSGSWAPIQ,
-                                                    TXTSP_0X0200_TSGMODE_DC, //TSGMODE,
-                                                    TXTSP_0X0200_INSEL_LML, //INSEL,
-                                                    0, //BSTART,
-                                                    enable ? 1u : 0);
-    uint32_t xxtsp_regs[] = {
-        (tsp == LMS_RXTSP) ? reg_rxdsp : reg_txdsp,
-        (tsp == LMS_RXTSP) ? reg_rxmod : reg_txmod,
-    };
     uint16_t *cfgregs = (tsp == LMS_RXTSP) ? m->reg_rxtsp_dscpcfg : m->reg_txtsp_dscpcfg;
-    uint16_t *modregs = (tsp == LMS_RXTSP) ? m->reg_rxtsp_dscmode : m->reg_txtsp_dscmode;
-    unsigned mac = GET_LMS7002M_LML_0X0020_MAC(m->reg_mac);
-    if (mac & LMS7_CH_A) {
-        cfgregs[0] = xxtsp_regs[0];
-        modregs[0] = xxtsp_regs[1];
+    uint32_t seq[2][XXTSP_SEQ_MAX];
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i)) {
+            cfgregs[i] = (tsp == LMS_RXTSP) ? reg_rxdsp : reg_txdsp;
+            m->tsg[tsp][i].en = enable ? 1 : 0;
+        }
+        seq[i][0] = (tsp == LMS_RXTSP) ? reg_rxdsp : reg_txdsp;
+        seq[i][1] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, 0);
     }
-    if (mac & LMS7_CH_B) {
-        cfgregs[1] = xxtsp_regs[0];
-        modregs[1] = xxtsp_regs[1];
-    }
-    return lms7002m_spi_post(m, xxtsp_regs, SIZEOF_ARRAY(xxtsp_regs));
+    return _lms7002m_chan_seq_post(m, seq, 2);
 }
 
 int lms7002m_xxtsp_int_dec(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, unsigned intdec_ord)
@@ -1592,30 +1580,26 @@ int lms7002m_xxtsp_test_shift(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t
 int lms7002m_xxtsp_gen(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, lms7002m_xxtsp_gen_t gen,
                        int16_t dci, int16_t dcq)
 {
-    uint16_t reg_cfg;
-    reg_cfg = (uint16_t)MAKE_LMS7002M_RXTSP_0x0400(
-        0,
-        RXTSP_0X0400_CAPSEL_RSSI,
-        RXTSP_0X0400_CAPSEL_ADC_RXTSP_INPUT,
-        dci == 0 ? RXTSP_0X0400_TSGFC_FS : RXTSP_0X0400_TSGFC_NEG6DB,
-        dcq == 0 ? RXTSP_0X0400_TSGFCW_DIV4 : RXTSP_0X0400_TSGFCW_DIV8,
-        0,
-        0,
-        0,
-        gen == XXTSP_DC ? RXTSP_0X0400_TSGMODE_DC : RXTSP_0X0400_TSGMODE_NCO,
-        gen == XXTSP_NORMAL ? RXTSP_0X0400_INSEL_LML : RXTSP_0X0400_INSEL_TEST,
-        0,
-        1);
+    const uint32_t dcreg = (tsp == LMS_RXTSP) ? RXTSP_0x040B : TXTSP_0x020C;
+    uint32_t seq[2][XXTSP_SEQ_MAX];
+    for (unsigned i = 0; i < 2; i++) {
+        if (_lms7002m_check_chan(m, i)) {
+            struct lms7002m_tsg_cfg* g = &m->tsg[tsp][i];
+            g->fc = (dci == 0) ? RXTSP_0X0400_TSGFC_FS : RXTSP_0X0400_TSGFC_NEG6DB;
+            g->fcw = (dcq == 0) ? RXTSP_0X0400_TSGFCW_DIV4 : RXTSP_0X0400_TSGFCW_DIV8;
+            g->mode = (gen == XXTSP_DC) ? RXTSP_0X0400_TSGMODE_DC : RXTSP_0X0400_TSGMODE_NCO;
+            g->insel = (gen == XXTSP_NORMAL) ? RXTSP_0X0400_INSEL_LML : RXTSP_0X0400_INSEL_TEST;
+            g->en = 1;
+        }
+        // DC: the I and Q values go in through the DC register, each loaded by its strobe
+        seq[i][0] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, 0);
+        seq[i][1] = MAKE_LMS7002M_REG_WR(dcreg, (uint16_t)dci);
+        seq[i][2] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, RXTSP_0X0400_TSGDCLDI_MSK);
+        seq[i][3] = MAKE_LMS7002M_REG_WR(dcreg, (uint16_t)dcq);
+        seq[i][4] = _lms7002m_xxtsp_mode_reg(m, tsp, i, RXTSP_0X0400_CAPSEL_RSSI, RXTSP_0X0400_TSGDCLDQ_MSK);
+    }
 
-    uint32_t gen_regs[] = {
-        MAKE_LMS7002M_REG_WR(tsp == LMS_RXTSP ? RXTSP_0x0400 : TXTSP_0x0200, reg_cfg),
-        MAKE_LMS7002M_REG_WR(tsp == LMS_RXTSP ? RXTSP_0x040B : TXTSP_0x020C, dci),
-        MAKE_LMS7002M_REG_WR(tsp == LMS_RXTSP ? RXTSP_0x0400 : TXTSP_0x0200, reg_cfg | RXTSP_0X0400_TSGDCLDI_MSK),
-        MAKE_LMS7002M_REG_WR(tsp == LMS_RXTSP ? RXTSP_0x040B : TXTSP_0x020C, dcq),
-        MAKE_LMS7002M_REG_WR(tsp == LMS_RXTSP ? RXTSP_0x0400 : TXTSP_0x0200, reg_cfg | RXTSP_0X0400_TSGDCLDQ_MSK),
-    };
-
-    return lms7002m_spi_post(m, gen_regs, gen == XXTSP_DC ? SIZEOF_ARRAY(gen_regs) : 1);
+    return _lms7002m_chan_seq_post(m, seq, gen == XXTSP_DC ? 5 : 1);
 }
 
 int lms7002m_xxtsp_cmix(lms7002m_state_t* m, lms7002m_xxtsp_t tsp, int32_t freq)

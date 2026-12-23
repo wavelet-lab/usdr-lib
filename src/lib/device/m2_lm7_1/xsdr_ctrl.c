@@ -1591,16 +1591,14 @@ int xsdr_tsp_bist_wait(xsdr_dev_t *d)
     int res = 0;
     bool done = false;
 
+    // Both channels at once: the RXTSP status read writes the TSP mode register, and written one channel at a time
+    // (with the generator setting changed, as it was) the test generators came out several samples apart
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
     for (unsigned i = 0; !res && !done && i < 100; i++) {
-        done = true;
-        for (unsigned ch = 0; !res && ch < 2; ch++) {
-            bool done_tx = false, done_rx = false;
-            res = res ? res : lms7002m_mac_set(&d->base.lmsstate, ch == 0 ? LMS7_CH_A : LMS7_CH_B);
-            res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_TXTSP, &done_tx);
-            res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_RXTSP, &done_rx);
-            if (!done_tx || !done_rx)
-                done = false;
-        }
+        bool done_tx = false, done_rx = false;
+        res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_TXTSP, &done_tx);
+        res = res ? res : lms7002m_xxtsp_bst_isdone(&d->base.lmsstate, LMS_RXTSP, &done_rx);
+        done = done_tx && done_rx;
         if (!done)
             res = res ? res : usleep(5000);
     }
@@ -1911,7 +1909,7 @@ int xsdr_set_samplerate_ex(xsdr_dev_t *d,
 
     res = res ? res : _xsdr_calibrate_lml(d);
     res = res ? res : _xsdr_update_fe_dsp(d);
-    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_A);
+    res = res ? res : lms7002m_mac_set(&d->base.lmsstate, LMS7_CH_AB);
 
 
     bool bist_done_rx = false, bist_done_tx = false;
