@@ -425,8 +425,8 @@ static void _rx_gain_auto_off(lms7002_dev_t *d, unsigned channel)
 // TX auto gain: 0 .. LMS7002M_TX_GAIN_TOP dB, by the TX pad alone: 1 dB steps up to 10 dB of loss, 2 dB steps from
 // there (an odd value takes the step under it); its last step gives 0.5 dB and is not used. No digital gain: it would
 // cost SNR. The current amplifier stays as the filter set it: the TX DC offset moves with it and is only calibrated
-// at the TX start. Measured on xSDR, TX A, 920 MHz: steps 1.0 / 2.0 dB within 0.1 / 0.2 dB, LO leakage and image
-// unchanged in dBc down to 40 dB of loss
+// at the TX start. Measured on xSDR, TX A, 920 MHz: steps 0.95 .. 1.04 dB to 10 dB of loss, 1.76 .. 2.15 dB to
+// 48 dB, 2.5 .. 2.7 dB for the last one; LO leakage and image unchanged in dBc down to about 25 dB of loss
 #define LMS7002M_TX_GAIN_TOP   50
 
 static int _tx_gain_auto_set(lms7002_dev_t *d, unsigned channel, int gain, int *actual)
