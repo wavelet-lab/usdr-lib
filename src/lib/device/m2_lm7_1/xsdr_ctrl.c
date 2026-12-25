@@ -2283,6 +2283,14 @@ int xsdr_ctor(lldev_t dev, xsdr_dev_t *d)
     d->base.on_ant_port_sw = &_xsdr_antenna_port_switch;
     d->base.on_get_lml_portcfg = &lms7nfe_get_lml_portcfg;
 
+    // TX filter gain of the ladder at RCAL 0 and CG_IAMP 2, at every TX bandwidth. Measured on TX A at 920 MHz, two-tone,
+    // TX filter 2.5 .. 40 MHz: the TX is linear to +1 .. +3 dBm a tone (IM3 -45 dBc) whatever filter and CG_IAMP get it
+    // there, and at this gain full scale is that point (+2.5 dBm a tone, IM3 -45 dBc at 2.5 MHz). The passband gain goes
+    // as CG_IAMP / (RCAL + r0) within 0.6 dB at all of them, so CG_IAMP 5 at 10 MHz, 10 at 20 MHz, 6 at 40 MHz (the old
+    // fit gave 1, 3, 7 and 27: -2 dBm a tone up to 20 MHz, IM3 -12 dBc at 40 MHz). Over CG_IAMP 22 .. 32 the TX DC
+    // offset is more than the calibration can take
+    d->base.tx_tbb_cg0 = 2;
+
     d->lms8_rx_f_switchover = 3.5e9;
     d->lms8_tx_f_switchover = 3.5e9;
 

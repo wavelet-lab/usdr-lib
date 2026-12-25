@@ -450,6 +450,10 @@ int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params);
 // The ladder is the TX filter up to here, the high band biquad above (it doesn't go under a corner of 26 MHz)
 #define LMS7002M_TBB_LAD_MAX 32000000u
 
+// The TX filter with the passband gain the ladder has at RCAL 0 and CG_IAMP cg0, whatever the bandwidth: the current
+// amplifier gain for RCAL r of the ladder (lpf_l) or of the high band biquad, the nearest code (1 .. 63)
+unsigned lms7002m_tbb_rcc(bool lpf_l, unsigned r, unsigned cg0);
+
 // Correction to the gain the filter asks for, kept for each of the selected channel(s)
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain);
 

@@ -126,6 +126,10 @@ struct lms7002_dev
     //uint8_t rfe_lb_atten;
     uint8_t tx_loss[2]; // TX loss setiing for A & B
     uint8_t rx_gain_auto[2]; // RX auto gain value of A & B plus 1; 0 when the RX gains were set one by one
+    // The TX filter (ladder or high band biquad) gets the passband gain the ladder has at RCAL 0 and CG_IAMP tx_tbb_cg0,
+    // whatever the bandwidth, CG_IAMP to the nearest code (0: CG_IAMP as lms7002m_tbb_lpf_def() gives it). Set by the
+    // board
+    uint8_t tx_tbb_cg0;
 
     struct lms7002_rx_lpf rx_lpf[RFIC_CHANS];   // what is in the chip
     struct lms7002_rx_lpf rx_lpf_cal[RFIC_CHANS][LMS7002_RX_LPF_SLOTS]; // calibrated sets, used again for their bandwidth

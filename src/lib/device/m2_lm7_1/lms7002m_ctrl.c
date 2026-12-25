@@ -991,6 +991,9 @@ int lms7002m_tbb_bandwidth(lms7002_dev_t *d, unsigned bw, bool loopback)
             if (d->tx_lpf_cal[ch][i].bw == bw && d->tx_lpf_cal[ch][i].calibrated)
                 f = d->tx_lpf_cal[ch][i];
         }
+        // The board's passband gain (lms7002m_ctrl.h tx_tbb_cg0); a calibrated set only differs in the capacitors
+        if (d->tx_tbb_cg0 && (f.path == TBB_LAD || f.path == TBB_HBF))
+            f.lpf.rcc = lms7002m_tbb_rcc(f.path == TBB_LAD, f.lpf.r, d->tx_tbb_cg0);
 
         res = (res) ? res : lms7002m_mac_set(&d->lmsstate, ch + 1);
         res = (res) ? res : lms7002m_tx_lpf_write(d, &f, loopback);

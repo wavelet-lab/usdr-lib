@@ -2384,6 +2384,13 @@ int lms7002m_tbb_lpf_raw(lms7002m_state_t* m, lms7002m_lpf_params_t params)
     return _lms7002m_tbb_iamp_wr(m, &params);
 }
 
+unsigned lms7002m_tbb_rcc(bool lpf_l, unsigned r, unsigned cg0)
+{
+    const struct tbb_fit *t = lpf_l ? &s_tbb_lad : &s_tbb_hbf;
+    const double gain = cg0 * s_tbb_lad.g / s_tbb_lad.r0;
+    return (unsigned)CLAMP(lround(gain * (r + t->r0) / t->g), 1, 63);
+}
+
 int lms7002m_tbb_gain(lms7002m_state_t* m, int8_t gain)
 {
     for (unsigned i = 0; i < 2; i++) {
