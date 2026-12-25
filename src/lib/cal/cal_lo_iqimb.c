@@ -277,6 +277,7 @@ static int _calibrate_txpwr(struct calibrate_ops* ops, int32_t freqoffset, bool 
 {
     int ampl = 128;
     int pwr_r = -120000;
+    int pwr_p = -120000;
     int res;
 
     for (; ampl <= 32768; ampl <<= 1) {
@@ -289,8 +290,22 @@ static int _calibrate_txpwr(struct calibrate_ops* ops, int32_t freqoffset, bool 
             return res;
 
         USDR_LOG("UDEV", USDR_LOG_WARNING, "CAL_IQIMB: Amp %d => %d pwr\n", ampl, pwr_r);
+
+        // Twice the test signal gives 6 dB more while the loop is linear. Under 3 dB more the loop (the RX first)
+        // clips and its images are no longer the IQ imbalance: back to the last amplitude
+        if (ampl > 128 && pwr_r - pwr_p < 3000) {
+            ampl >>= 1;
+            res = ops->set_tx_testsig(ops->param, ops->channel, freqoffset, ampl - 1);
+            res = res ? res : ops->do_meas_nco_avg(ops->param, ops->channel, ops->deflogdur, &pwr_r);
+            if (res)
+                return res;
+
+            USDR_LOG("UDEV", USDR_LOG_WARNING, "CAL_IQIMB: Loop compressed, back to Amp %d => %d pwr\n", ampl, pwr_r);
+            break;
+        }
         if (pwr_r > -7000)
             break;
+        pwr_p = pwr_r;
     }
 
     if (pwr_r < -10000) {
