@@ -73,11 +73,22 @@ struct xsdr_dev
 
     int lmlcal_tx_phase;
     int lmlcal_rx_phase;
+    // Counts the LFSR checker shows right after its start, see _xsdr_lfsr_checker_start()
+    uint32_t lfsr_base[4];
 
     bool afe_active;
     bool cfg_srate_siso_rx;
     bool cfg_srate_siso_tx;
     bool siso_sdr_active_rx;
+
+    // Result of the last xsdr_rx_align()
+    bool rxal_tsp_equal;
+    bool rxal_meas;
+    bool rxal_time_ok;
+    bool rxal_quad_ok;
+    bool rxal_quad_valid;
+    int rxal_tau_ps;
+    int rxal_quad_deg;
     bool siso_sdr_active_tx;
     bool rx_port_is_1;
     bool mmcm_tx;
@@ -245,8 +256,25 @@ enum {
     XSDR_CAL_RXIQIMB = 4,
     XSDR_CAL_TXIQIMB = 8,
 
+    /* RX A / B alignment: RXTSP pair, ADC clocks, quadrature generators */
+    XSDR_CAL_RXALIGN = 16,
+
+    /* RX filter: the ladder and the TIA pole of every TIA gain step for the bandwidth that is set */
+    XSDR_CAL_RXLPF = 32,
+    /* RX filter: measure and report what is set, change nothing */
+    XSDR_CAL_RXLPF_CHECK = 64,
+    /* TX filter: the capacitors for the bandwidth that is set, and its check */
+    XSDR_CAL_TXLPF = 128,
+    XSDR_CAL_TXLPF_CHECK = 1024,
+    /* TX filter: with XSDR_CAL_TXLPF, the real pole stage on for bandwidths the ladder doesn't reach (under 3.4 MHz),
+       a passband that falls by 1 dB at half the corner; plain XSDR_CAL_TXLPF puts it off again */
+    XSDR_CAL_TXLPF_POLE = 2048,
+
     /* TX is externally feed to TX */
     XSDR_CAL_EXT_FB = 256,
+
+    /* Both channels in one pass, for what can do that (the RX and TX filters) */
+    XSDR_CAL_ALLCH = 512,
 
     XSDR_DONT_SETBACK = 65536,
 };
@@ -257,10 +285,32 @@ int xsdr_usbclk(xsdr_dev_t *d, bool uclk);
 
 int xsdr_calibrate(xsdr_dev_t *d, unsigned channel, unsigned param, int* sarray);
 
+enum {
+    XSDR_RXALIGN_CHECK   = 1,   // measure and report, reset nothing
+    XSDR_RXALIGN_NO_TSP  = 2,
+    XSDR_RXALIGN_NO_TIME = 4,
+    XSDR_RXALIGN_NO_QUAD = 8,
+};
+// Brings the two RX channels to the same sampling time and LO phase state, see xsdr_ctrl.c
+int xsdr_rx_align(xsdr_dev_t *d, unsigned param);
+// TX A / B alignment (TXTSP pair in time, quadrature generator of TX B) through the RF loopbacks; after the RX one.
+// param: XSDR_RXALIGN_CHECK to measure only
+int xsdr_tx_align(xsdr_dev_t *d, unsigned param);
+
+// Tunes the RX filter of the channels in chmask (bit 0 A, bit 1 B) for the bandwidth that is set, or with check_only
+// measures it; see xsdr_ctrl.c. The result is kept and used whenever that bandwidth is set again
+int xsdr_rx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only);
+// The TX filter of the channels in chmask, through the baseband loopback: needs TX and RX of a channel running
+int xsdr_tx_lpf_calibrate(xsdr_dev_t *d, unsigned chmask, bool check_only, bool pole);
+
 int xsdr_trspi_lms8(xsdr_dev_t *d, uint32_t out, uint32_t* in);
 
 int xsdr_reset_extfe(xsdr_dev_t *d);
 
+// Wait for TXTSP and RXTSP BIST to finish on both channels; leaves MAC at AB
+int xsdr_tsp_bist_wait(xsdr_dev_t *d);
+
+// Check TXTSP alignment of running TX channels; fix != 0 resets TXTSP until they're good
 int xsdr_check_rxtx_quality(xsdr_dev_t *d, int fix);
 
 #ifndef NO_IGPO

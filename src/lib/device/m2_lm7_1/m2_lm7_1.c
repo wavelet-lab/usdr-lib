@@ -1023,11 +1023,14 @@ int dev_m2_lm7_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value
             flags |= XSDR_CAL_EXT_FB;
         }
 
+        bool one_chan = false;
         if (strncmp(v, "a:", 2) == 0) {
             v += 2;
+            one_chan = true;
         } if (strncmp(v, "b:", 2) == 0) {
             v += 2;
             chan = 1;
+            one_chan = true;
         }
 
         if (strcmp(v, "txlo") == 0) {
@@ -1046,11 +1049,36 @@ int dev_m2_lm7_1_calibrate_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t value
             flags |= XSDR_CAL_TXLO | XSDR_CAL_TXIQIMB | XSDR_CAL_RXLO | XSDR_CAL_RXIQIMB;
         } else if (strcmp(v, "lo") == 0) {
             flags |= XSDR_CAL_TXLO | XSDR_CAL_RXLO;
+        } else if (strcmp(v, "rxalign") == 0) {
+            flags |= XSDR_CAL_RXALIGN;
+        } else if (strcmp(v, "rxaligncheck") == 0) {
+            flags |= XSDR_CAL_RXALIGN | (XSDR_RXALIGN_CHECK << 12);
+        } else if (strcmp(v, "txalign") == 0 || strcmp(v, "txaligncheck") == 0) {
+            return xsdr_tx_align(&d->xdev, strcmp(v, "txaligncheck") == 0 ? XSDR_RXALIGN_CHECK : 0);
+        } else if (strcmp(v, "rxlpf") == 0) {
+            // Both channels unless one is named
+            flags |= XSDR_CAL_RXLPF | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "rxlpfcheck") == 0) {
+            flags |= XSDR_CAL_RXLPF_CHECK | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "txlpf") == 0) {
+            flags |= XSDR_CAL_TXLPF | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "txlpfpole") == 0) {
+            flags |= XSDR_CAL_TXLPF | XSDR_CAL_TXLPF_POLE | (one_chan ? 0 : XSDR_CAL_ALLCH);
+        } else if (strcmp(v, "txlpfcheck") == 0) {
+            flags |= XSDR_CAL_TXLPF_CHECK | (one_chan ? 0 : XSDR_CAL_ALLCH);
         } else {
             return -EINVAL;
         }
     } else if (value & 262144) {
         chan = 1;
+    }
+
+    if (flags & XSDR_CAL_RXALIGN) {
+        // RX A / B alignment; bits 12..15 are its XSDR_RXALIGN_* options
+        res = xsdr_rx_align(&d->xdev, (flags >> 12) & 0xf);
+        flags &= ~(XSDR_CAL_RXALIGN | 0xf000);
+        if (res || (flags & (XSDR_CAL_TXLO | XSDR_CAL_RXLO | XSDR_CAL_TXIQIMB | XSDR_CAL_RXIQIMB)) == 0)
+            return res;
     }
 
     res = xsdr_calibrate(&d->xdev, chan, flags, &d->cal_data[0]);
@@ -1595,6 +1623,11 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         }
 
         *out_handle = d->rx;
+
+        if (d->tx) {
+            // LML was recalibrated with TX running and TXTSP was reset on the way
+            res = res ? res : xsdr_check_rxtx_quality(&d->xdev, 1);
+        }
     } else if (strstr(sid, "tx") != NULL) {
         if (d->tx) {
             return -EBUSY;
@@ -1646,7 +1679,23 @@ int usdr_device_m2_lm7_1_create_stream(device_t* dev, const char* sid, const cha
         res = res ? res : lms7002m_mac_set(&d->xdev.base.lmsstate, LMS7_CH_AB);
         res = res ? res : lms7002m_xxtsp_bst(&d->xdev.base.lmsstate, LMS_TXTSP);
 
+        // The TXTSP BIST drives a test pattern into the DAC; the DC calibration
+        // comparators must see a quiet output, so wait for the BIST to finish
+        res = res ? res : xsdr_tsp_bist_wait(&d->xdev);
+
+        // The stream isn't running yet and the FPGA TX interface holds its last
+        // sample (non-zero after a previous session), which the calibration would
+        // take for DC: feed TXTSP with a zero test signal while it runs
+        res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_DC, 0, 0);
+        res = res ? res : usleep(2000);
         res = res ? res : lms7002m_dc_corr_en(&d->xdev.base.lmsstate, d->xdev.base.rx_run[0], d->xdev.base.rx_run[1], d->xdev.base.tx_run[0], d->xdev.base.tx_run[1]);
+        res = res ? res : usleep(2000);
+        // That did RX as well, at the gains of the moment: once more at the gains RX is to be calibrated at
+        res = res ? res : lms7002m_rx_dc_calibrate(&d->xdev.base);
+        res = res ? res : lms7002m_xxtsp_gen(&d->xdev.base.lmsstate, LMS_TXTSP, XXTSP_NORMAL, 0, 0);
+
+        // LML and its clocks are final now: make sure both TXTSP are aligned
+        res = res ? res : xsdr_check_rxtx_quality(&d->xdev, 1);
     }
 
     return res;
