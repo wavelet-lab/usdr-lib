@@ -105,6 +105,7 @@ struct xsdr_dev
     bool xilinx_usp;
     bool has_duc_ddc;
     bool exttx;
+    bool ssdr_ext_lna;
     bool dump_cal_data;
     bool dpump; //Dual pump data
     union {
