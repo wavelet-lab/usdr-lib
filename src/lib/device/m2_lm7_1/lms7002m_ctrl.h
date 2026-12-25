@@ -293,5 +293,8 @@ int lms7002m_set_tx_testsig(lms7002_dev_t* d, int channel, int32_t freqoffset, u
 // the offset (RX LO, RX path). The RX gains are changed for a few ms meanwhile
 int lms7002m_rx_dc_calibrate(lms7002_dev_t *d);
 
+int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t* maps, unsigned max);
+int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* maps, unsigned max);
+int get_antenna_cfg_by_band(unsigned band, const freq_auto_band_map_t* maps, unsigned max);
 
 #endif

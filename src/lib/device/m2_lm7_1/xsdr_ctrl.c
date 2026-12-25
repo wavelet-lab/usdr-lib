@@ -2227,10 +2227,12 @@ int xsdr_on_change_signal(lms7002_dev_t *dev, enum sigtype t)
     switch (t) {
     case XSDR_RX_LO_CHANGED:
     case XSDR_RX_LNA_CHANGED:
-        return (d->freq_rxlo > d->lms8_switchover_freq) ? 1 : 0;
+        return get_antenna_cfg_by_freq(d->freq_rxlo, d->base.cfg_auto_rx, MAX_RX_BANDS);
+        //return (d->freq_rxlo > d->lms8_switchover_freq) ? 1 : 0;
     case XSDR_TX_LO_CHANGED:
     case XSDR_TX_LNA_CHANGED:
-        return (d->freq_txlo > d->lms8_switchover_freq) ? 1 : 0;
+        return get_antenna_cfg_by_freq(d->freq_txlo, d->base.cfg_auto_tx, MAX_TX_BANDS);
+        //return (d->freq_txlo > d->lms8_switchover_freq) ? 1 : 0;
     };
     return 0;
 }
@@ -2364,8 +2366,10 @@ int _xsdr_init_revx(xsdr_dev_t *d, unsigned hwid)
     if (hwid == SSDR_DEV || hwid == SSDRPRO_DEV) {
         // QPC8019Q   0: RFC1 -- HF; 1: RFC2 -- LF
 
-        d->base.cfg_auto_rx[0].stop_freq = 3000e6;
-        d->base.cfg_auto_tx[0].stop_freq = 3000e6;
+        d->base.cfg_auto_rx[0].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_tx[0].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_rx[1].stop_freq = 12500e6;
+        d->base.cfg_auto_tx[1].stop_freq = 12500e6;
 
         d->base.cfg_auto_rx[0].sw = 1;
         d->base.cfg_auto_rx[0].swlb = 0;

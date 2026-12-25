@@ -766,6 +766,10 @@ int dev_m2_lm7_1_lms8_switchover_set(pdevice_t ud, pusdr_vfs_obj_t obj, uint64_t
     }
 
     d->xdev.lms8_switchover_freq = value;
+    if (d->xdev.ssdr) {
+        d->xdev.base.cfg_auto_rx[0].stop_freq = d->xdev.lms8_switchover_freq;
+        d->xdev.base.cfg_auto_tx[0].stop_freq = d->xdev.lms8_switchover_freq;
+    }
     return 0;
 }
 

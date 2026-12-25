@@ -30,7 +30,7 @@ static unsigned _ulog(unsigned d)
     return 5;
 }
 
-static int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t* maps, unsigned max)
 {
     for (unsigned i = 0; i < max; i++) {
         if (strcasecmp(name, maps[i].name0) == 0)
@@ -42,7 +42,7 @@ static int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t*
     return -1;
 }
 
-static int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* maps, unsigned max)
 {
     unsigned i;
     for (i = 0; i < max - 1; i++) {
@@ -53,7 +53,7 @@ static int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* ma
     return i;
 }
 
-static int get_antenna_cfg_by_band(unsigned band, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_band(unsigned band, const freq_auto_band_map_t* maps, unsigned max)
 {
     for (unsigned i = 0; i < max; i++) {
         if (maps[i].band == band)
