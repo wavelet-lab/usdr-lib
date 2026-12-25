@@ -204,6 +204,12 @@ static int _lms7002m_signal_event(lms7002_dev_t *d, enum sigtype t)
     return 0;
 }
 
+int lms7002m_signal_event(lms7002_dev_t *d, enum sigtype t)
+{
+    return _lms7002m_signal_event(d, t);
+}
+
+
 // RX analog DC offset. Left alone it takes most of the ADC range at high gain (0.6 .. 0.7 of full scale at 920 MHz with
 // TIA and PGA at their highest on xSDR, the rail from 2 GHz up). It comes from the mixer and the TIA: it moves with the
 // LO frequency and the RX path, hardly with the LNA gain, and scales with TIA and PGA gain. The chip's calibration is

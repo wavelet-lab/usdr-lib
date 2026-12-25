@@ -2112,10 +2112,10 @@ int xsdr_rfic_fe_set_freq(xsdr_dev_t *d,
     int64_t lms8_freq = 0;
     uint64_t other_freq = (type == RFIC_LMS7_TUNE_RX_FDD) ? d->freq_txlo : d->freq_rxlo;
     bool current_changed = false;
-    bool other_active = (other_freq > d->lms8_switchover_freq) && ((type == RFIC_LMS7_TUNE_RX_FDD) ?
+    bool other_active = (other_freq >= d->lms8_switchover_freq) && ((type == RFIC_LMS7_TUNE_RX_FDD) ?
                                                                        (d->base.tx_run[0] || d->base.tx_run[1]) :
                                                                        (d->base.rx_run[0] || d->base.rx_run[1]));
-    if (d->ssdr && freq > d->lms8_switchover_freq) {
+    if (d->ssdr && freq >= d->lms8_switchover_freq) {
         float bwef = d->lms8st_bwef_1000 / 1000.0;
         unsigned lob = (d->lms7_lob == 0) ? 2.01e9 : d->lms7_lob;
         unsigned pwr_msk =
@@ -2187,20 +2187,36 @@ int xsdr_rfic_fe_set_freq(xsdr_dev_t *d,
         current_changed = true;
     }
 
-    if (type == RFIC_LMS7_TUNE_RX_FDD && d->lms7_rxlo_last == freq)
-        return 0;
-    if (type == RFIC_LMS7_TUNE_TX_FDD && d->lms7_txlo_last == freq)
-        return 0;
-    if (type == RFIC_LMS7_TUNE_RX_FDD)
+    bool tune_rx = (type == RFIC_LMS7_TUNE_RX_FDD || type == RFIC_LMS7_TX_AND_RX_TDD);
+    bool tune_tx = (type == RFIC_LMS7_TUNE_TX_FDD || type == RFIC_LMS7_TX_AND_RX_TDD);
+    bool lms7_same =
+        (type == RFIC_LMS7_TUNE_RX_FDD && d->lms7_rxlo_last == freq) ||
+        (type == RFIC_LMS7_TUNE_TX_FDD && d->lms7_txlo_last == freq);
+
+    // Always record RF frequency: auto band selection (xsdr_on_change_signal) depends on it
+    if (tune_rx)
         d->freq_rxlo = original;
-    if (type == RFIC_LMS7_TUNE_TX_FDD)
+    if (tune_tx)
         d->freq_txlo = original;
 
-    res = lms7002m_fe_set_freq(&d->base, channel, type, freq, &actual_lms7);
-    if (type == RFIC_LMS7_TUNE_RX_FDD) {
-        d->lms7_rxlo_last = (res == 0) ? freq : 0;
-    } else if (type == RFIC_LMS7_TUNE_TX_FDD) {
-        d->lms7_txlo_last = (res == 0) ? freq : 0;
+    if (lms7_same) {
+        // LMS7 LO unchanged, but RF band (direct vs LMS8 path) may have changed
+        actual_lms7 = freq;
+        if (type == RFIC_LMS7_TUNE_RX_FDD && (d->base.rx_run[0] || d->base.rx_run[1]))
+            res = lms7002m_signal_event(&d->base, XSDR_RX_LNA_CHANGED);
+        else if (type == RFIC_LMS7_TUNE_TX_FDD && (d->base.tx_run[0] || d->base.tx_run[1]))
+            res = lms7002m_signal_event(&d->base, XSDR_TX_LNA_CHANGED);
+    } else {
+        res = lms7002m_fe_set_freq(&d->base, channel, type, freq, &actual_lms7);
+        if (type == RFIC_LMS7_TUNE_RX_FDD) {
+            d->lms7_rxlo_last = (res == 0) ? freq : 0;
+        } else if (type == RFIC_LMS7_TUNE_TX_FDD) {
+            d->lms7_txlo_last = (res == 0) ? freq : 0;
+        } else {
+            // TDD: SXR is disabled and SXT drives both, so FDD caches are no longer valid
+            d->lms7_rxlo_last = 0;
+            d->lms7_txlo_last = 0;
+        }
     }
 
     if (res == 0 && other_active && current_changed) {
