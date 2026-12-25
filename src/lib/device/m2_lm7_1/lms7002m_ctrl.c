@@ -30,7 +30,7 @@ static unsigned _ulog(unsigned d)
     return 5;
 }
 
-static int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t* maps, unsigned max)
 {
     for (unsigned i = 0; i < max; i++) {
         if (strcasecmp(name, maps[i].name0) == 0)
@@ -42,7 +42,7 @@ static int get_antenna_cfg_by_name(const char* name, const freq_auto_band_map_t*
     return -1;
 }
 
-static int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* maps, unsigned max)
 {
     unsigned i;
     for (i = 0; i < max - 1; i++) {
@@ -53,7 +53,7 @@ static int get_antenna_cfg_by_freq(uint64_t freq, const freq_auto_band_map_t* ma
     return i;
 }
 
-static int get_antenna_cfg_by_band(unsigned band, const freq_auto_band_map_t* maps, unsigned max)
+int get_antenna_cfg_by_band(unsigned band, const freq_auto_band_map_t* maps, unsigned max)
 {
     for (unsigned i = 0; i < max; i++) {
         if (maps[i].band == band)
@@ -203,6 +203,12 @@ static int _lms7002m_signal_event(lms7002_dev_t *d, enum sigtype t)
 
     return 0;
 }
+
+int lms7002m_signal_event(lms7002_dev_t *d, enum sigtype t)
+{
+    return _lms7002m_signal_event(d, t);
+}
+
 
 // RX analog DC offset. Left alone it takes most of the ADC range at high gain (0.6 .. 0.7 of full scale at 920 MHz with
 // TIA and PGA at their highest on xSDR, the rail from 2 GHz up). It comes from the mixer and the TIA: it moves with the

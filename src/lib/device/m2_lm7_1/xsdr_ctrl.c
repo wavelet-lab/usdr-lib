@@ -48,6 +48,10 @@ enum {
 //   Band2 -- LNA_L
 //   Band1 -- LNA_W / LNA_H
 
+// SSDRrev2.5
+// rxsw[1]: 0 -- RF1 --  LNA1 (W)
+// rxsw[1]: 1 -- RF2 --  LNA3 (L)
+
 enum {
     XSDR_INT_REFCLK = 26000000,
     // Two-channel LML works up to here with the LMS 1.25V rail at 1360 mV (12 of 12 opens on xSDR at
@@ -2112,10 +2116,10 @@ int xsdr_rfic_fe_set_freq(xsdr_dev_t *d,
     int64_t lms8_freq = 0;
     uint64_t other_freq = (type == RFIC_LMS7_TUNE_RX_FDD) ? d->freq_txlo : d->freq_rxlo;
     bool current_changed = false;
-    bool other_active = (other_freq > d->lms8_switchover_freq) && ((type == RFIC_LMS7_TUNE_RX_FDD) ?
+    bool other_active = (other_freq >= d->lms8_switchover_freq) && ((type == RFIC_LMS7_TUNE_RX_FDD) ?
                                                                        (d->base.tx_run[0] || d->base.tx_run[1]) :
                                                                        (d->base.rx_run[0] || d->base.rx_run[1]));
-    if (d->ssdr && freq > d->lms8_switchover_freq) {
+    if (d->ssdr && freq >= d->lms8_switchover_freq) {
         float bwef = d->lms8st_bwef_1000 / 1000.0;
         unsigned lob = (d->lms7_lob == 0) ? 2.01e9 : d->lms7_lob;
         unsigned pwr_msk =
@@ -2187,20 +2191,36 @@ int xsdr_rfic_fe_set_freq(xsdr_dev_t *d,
         current_changed = true;
     }
 
-    if (type == RFIC_LMS7_TUNE_RX_FDD && d->lms7_rxlo_last == freq)
-        return 0;
-    if (type == RFIC_LMS7_TUNE_TX_FDD && d->lms7_txlo_last == freq)
-        return 0;
-    if (type == RFIC_LMS7_TUNE_RX_FDD)
+    bool tune_rx = (type == RFIC_LMS7_TUNE_RX_FDD || type == RFIC_LMS7_TX_AND_RX_TDD);
+    bool tune_tx = (type == RFIC_LMS7_TUNE_TX_FDD || type == RFIC_LMS7_TX_AND_RX_TDD);
+    bool lms7_same =
+        (type == RFIC_LMS7_TUNE_RX_FDD && d->lms7_rxlo_last == freq) ||
+        (type == RFIC_LMS7_TUNE_TX_FDD && d->lms7_txlo_last == freq);
+
+    // Always record RF frequency: auto band selection (xsdr_on_change_signal) depends on it
+    if (tune_rx)
         d->freq_rxlo = original;
-    if (type == RFIC_LMS7_TUNE_TX_FDD)
+    if (tune_tx)
         d->freq_txlo = original;
 
-    res = lms7002m_fe_set_freq(&d->base, channel, type, freq, &actual_lms7);
-    if (type == RFIC_LMS7_TUNE_RX_FDD) {
-        d->lms7_rxlo_last = (res == 0) ? freq : 0;
-    } else if (type == RFIC_LMS7_TUNE_TX_FDD) {
-        d->lms7_txlo_last = (res == 0) ? freq : 0;
+    if (lms7_same) {
+        // LMS7 LO unchanged, but RF band (direct vs LMS8 path) may have changed
+        actual_lms7 = freq;
+        if (type == RFIC_LMS7_TUNE_RX_FDD && (d->base.rx_run[0] || d->base.rx_run[1]))
+            res = lms7002m_signal_event(&d->base, XSDR_RX_LNA_CHANGED);
+        else if (type == RFIC_LMS7_TUNE_TX_FDD && (d->base.tx_run[0] || d->base.tx_run[1]))
+            res = lms7002m_signal_event(&d->base, XSDR_TX_LNA_CHANGED);
+    } else {
+        res = lms7002m_fe_set_freq(&d->base, channel, type, freq, &actual_lms7);
+        if (type == RFIC_LMS7_TUNE_RX_FDD) {
+            d->lms7_rxlo_last = (res == 0) ? freq : 0;
+        } else if (type == RFIC_LMS7_TUNE_TX_FDD) {
+            d->lms7_txlo_last = (res == 0) ? freq : 0;
+        } else {
+            // TDD: SXR is disabled and SXT drives both, so FDD caches are no longer valid
+            d->lms7_rxlo_last = 0;
+            d->lms7_txlo_last = 0;
+        }
     }
 
     if (res == 0 && other_active && current_changed) {
@@ -2227,10 +2247,12 @@ int xsdr_on_change_signal(lms7002_dev_t *dev, enum sigtype t)
     switch (t) {
     case XSDR_RX_LO_CHANGED:
     case XSDR_RX_LNA_CHANGED:
-        return (d->freq_rxlo > d->lms8_switchover_freq) ? 1 : 0;
+        return get_antenna_cfg_by_freq(d->freq_rxlo, d->base.cfg_auto_rx, MAX_RX_BANDS);
+        //return (d->freq_rxlo > d->lms8_switchover_freq) ? 1 : 0;
     case XSDR_TX_LO_CHANGED:
     case XSDR_TX_LNA_CHANGED:
-        return (d->freq_txlo > d->lms8_switchover_freq) ? 1 : 0;
+        return get_antenna_cfg_by_freq(d->freq_txlo, d->base.cfg_auto_tx, MAX_TX_BANDS);
+        //return (d->freq_txlo > d->lms8_switchover_freq) ? 1 : 0;
     };
     return 0;
 }
@@ -2361,11 +2383,40 @@ int _xsdr_init_revx(xsdr_dev_t *d, unsigned hwid)
     strncpy(d->base.cfg_auto_tx[1].name0, "H", sizeof(d->base.cfg_auto_tx[1].name0));
     strncpy(d->base.cfg_auto_tx[1].name1, "B2", sizeof(d->base.cfg_auto_tx[1].name1));
 
-    if (hwid == SSDR_DEV || hwid == SSDRPRO_DEV) {
+    if (d->ssdr_ext_lna) {
+        d->lms8_switchover_freq = 3.25e9;
+        d->base.cfg_auto_tx[0].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_tx[1].stop_freq = 12500e6;
+
+        // QPC8019Q rxsw[0] 0: RFC1 -- HF; 1: RFC2 -- selector 1
+        // QPC8019Q rxsw[1] 0: RFC1 -- W;  1: RFC2 -- L
+
+        d->base.cfg_auto_rx[0].stop_freq = 1800e6;
+        d->base.cfg_auto_rx[0].band = RFE_LNAL;
+        d->base.cfg_auto_rx[0].sw = 3;
+        d->base.cfg_auto_rx[0].swlb = 0;
+        strncpy(d->base.cfg_auto_rx[0].name0, "LNAL", sizeof(d->base.cfg_auto_rx[0].name0));
+        strncpy(d->base.cfg_auto_rx[0].name1, "L", sizeof(d->base.cfg_auto_rx[0].name1));
+        d->base.cfg_auto_rx[1].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_rx[1].band = RFE_LNAW;
+        d->base.cfg_auto_rx[1].sw = 1;
+        d->base.cfg_auto_rx[1].swlb = 0;
+        strncpy(d->base.cfg_auto_rx[1].name0, "LNAW", sizeof(d->base.cfg_auto_rx[1].name0));
+        strncpy(d->base.cfg_auto_rx[1].name1, "W", sizeof(d->base.cfg_auto_rx[1].name1));
+        d->base.cfg_auto_rx[2].stop_freq = 12500e6;
+        d->base.cfg_auto_rx[2].band = RFE_LNAH;
+        d->base.cfg_auto_rx[2].sw = 0;
+        d->base.cfg_auto_rx[2].swlb = 1;
+        strncpy(d->base.cfg_auto_rx[2].name0, "LNAH", sizeof(d->base.cfg_auto_rx[2].name0));
+        strncpy(d->base.cfg_auto_rx[2].name1, "H", sizeof(d->base.cfg_auto_rx[2].name1));
+
+    } else if (hwid == SSDR_DEV || hwid == SSDRPRO_DEV) {
         // QPC8019Q   0: RFC1 -- HF; 1: RFC2 -- LF
 
-        d->base.cfg_auto_rx[0].stop_freq = 3000e6;
-        d->base.cfg_auto_tx[0].stop_freq = 3000e6;
+        d->base.cfg_auto_rx[0].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_tx[0].stop_freq = d->lms8_switchover_freq;
+        d->base.cfg_auto_rx[1].stop_freq = 12500e6;
+        d->base.cfg_auto_tx[1].stop_freq = 12500e6;
 
         d->base.cfg_auto_rx[0].sw = 1;
         d->base.cfg_auto_rx[0].swlb = 0;
@@ -2868,6 +2919,7 @@ int xsdr_init(xsdr_dev_t *d)
     d->lms8_mode_b = false;
     d->has_duc_ddc = has_duc_ddc;
     d->exttx = exttx;
+    d->ssdr_ext_lna = false;
 
     res = lms7002m_init(&d->base, dev, 0, XSDR_INT_REFCLK);
     if (res) {
@@ -2877,7 +2929,13 @@ int xsdr_init(xsdr_dev_t *d)
     switch (hwcfg_devid) {
     case XSDR_DEV: d->new_rev = true; d->ssdr = false; break;
     case XTRX_DEV: d->new_rev = false; d->ssdr = false; break;
-    case SSDR_DEV: d->new_rev = true; d->ssdr = true; break;
+    case SSDR_DEV:
+        if (((hwid >> 27) & 0x7) == 0x01) {
+            d->ssdr_ext_lna = true;
+        }
+        d->new_rev = true;
+        d->ssdr = true;
+        break;
     case SSDRPRO_DEV: d->new_rev = true; d->ssdr = true; d->ssdr_pro = true; d->xilinx_usp = true; break;
     default:
         USDR_LL_LOG(dev, "XDEV", USDR_LOG_ERROR, "unsupported hwcfg_devid=%02x\n", hwcfg_devid);
